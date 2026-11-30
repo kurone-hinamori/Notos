@@ -4,6 +4,7 @@ import type { Task } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
 import { countChars } from "../../lib/text";
 import { IssueList, isOpenIssue as isOpen, selectInTextarea } from "./IssueList";
+import { ForbiddenField } from "../ui";
 
 export function BodyTab(props: { story: Story; mutate: Mutate; start: (t: Task) => void; running: boolean }) {
   const { story, mutate, running } = props;
@@ -85,6 +86,13 @@ export function BodyTab(props: { story: Story; mutate: Mutate; start: (t: Task) 
             ))}
           </ol>
         </details>
+
+        <ForbiddenField
+          key={`forbidden-${ci}`}
+          scope="この章"
+          value={ch.forbidden}
+          onChange={(v) => mutate((s) => void (s.chapters[ci].forbidden = v))}
+        />
 
         <textarea
           key={ci}

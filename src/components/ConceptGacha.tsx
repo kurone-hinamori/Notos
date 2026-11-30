@@ -3,6 +3,7 @@ import type { Concept, Settings, SharedContext } from "../types";
 import { pullConcept } from "../lib/pipeline";
 import type { ShortSpec } from "../lib/prompts";
 import { parseLines } from "../lib/text";
+import { parseForbidden } from "../lib/prompts";
 
 /** 前後の空白を除き、空欄と重複を取り除く。 */
 export function cleanKeywords(list: string[]): string[] {
@@ -15,6 +16,8 @@ export interface Pull {
   note: string;
   /** 使ってほしいセリフ */
   lines: string[];
+  /** 禁止事項(この話で書かないこと。入力のまま) */
+  forbidden?: string;
   /** 複製元・やり直し前の案 */
   origin?: boolean;
 }
@@ -29,6 +32,8 @@ export interface GachaState {
   title: string;
   /** 使ってほしいセリフ(1行に1つ) */
   lines: string;
+  /** 禁止事項(この話で書かないこと。1行に1つ、または読点で区切る) */
+  forbidden: string;
   draft: string;
   note: string;
   pulls: Pull[];
@@ -42,16 +47,17 @@ export function initialGacha(
   keywords: string[],
   note: string,
   origin?: Concept,
-  more: { title?: string; lines?: string[] } = {},
+  more: { title?: string; lines?: string[]; forbidden?: string } = {},
 ): GachaState {
   const lines = more.lines ?? [];
   return {
     keywords: [...keywords],
     title: more.title ?? "",
     lines: lines.join("\n"),
+    forbidden: more.forbidden ?? "",
     draft: "",
     note,
-    pulls: origin ? [{ concept: origin, keywords: [...keywords], note, lines, origin: true }] : [],
+    pulls: origin ? [{ concept: origin, keywords: [...keywords], note, lines, forbidden: more.forbidden, origin: true }] : [],
     index: 0,
     busy: false,
     error: "",
@@ -91,16 +97,17 @@ export function ConceptGacha(props: {
     const abort = new AbortController();
     const note = st.note;
     const lines = parseLines(st.lines);
+    const forbidden = st.forbidden;
     update((s) => ({ ...s, keywords: kws, draft: "", error: "", busy: true, abort }));
     try {
       const avoid = [...st.pulls.slice(0, 8).map((p) => p.concept.title), ...(props.avoidTitles ?? [])];
       const concept = await pullConcept(
         props.settings,
-        { keywords: kws, note, avoidTitles: avoid, short: props.short, title: st.title, shared: props.shared, lines, genre: props.genre },
+        { keywords: kws, note, avoidTitles: avoid, short: props.short, title: st.title, shared: props.shared, lines, forbidden: parseForbidden(forbidden), genre: props.genre },
         abort.signal,
       );
       if (!concept.title || !concept.synopsis) throw new Error("うまく生成できませんでした。もう一度引いてください。");
-      update((s) => ({ ...s, busy: false, abort: undefined, pulls: [{ concept, keywords: kws, note, lines }, ...s.pulls], index: 0 }));
+      update((s) => ({ ...s, busy: false, abort: undefined, pulls: [{ concept, keywords: kws, note, lines, forbidden }, ...s.pulls], index: 0 }));
     } catch (e) {
       const message = abort.signal.aborted ? "" : e instanceof Error ? e.message : String(e);
       update((s) => ({ ...s, busy: false, abort: undefined, error: message }));
@@ -187,6 +194,19 @@ export function ConceptGacha(props: {
               update((s) => ({ ...s, lines: v }));
             }}
           />
+        </label>
+        <label className="field">
+          <span>禁止事項(任意・この話で書かないこと。1行に1つ、または「、」で区切る)</span>
+          <textarea
+            rows={2}
+            value={st.forbidden}
+            placeholder={"例:料理\n例:主人公が正体を明かす、魔法を使う"}
+            onChange={(e) => {
+              const v = e.target.value;
+              update((s) => ({ ...s, forbidden: v }));
+            }}
+          />
+          <small className="muted">あらすじ・場面構成・本文のどれにも入れないよう、厳守の決まりとして渡します。この話だけに効きます(次の話には効きません)。</small>
         </label>
         <div className="row">
           <button className="primary big" disabled={st.busy} onClick={() => void pull()}>

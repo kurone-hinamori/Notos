@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { RubyRule, SpeechBracket, Story } from "../types";
 import { SPEECH_BRACKETS } from "../types";
 import { hasLine, lineBracketOk, linePos, parseLines } from "../lib/text";
+import { parseForbidden } from "../lib/prompts";
 
 /** 使われているセリフが、入力された順番(上から順)に本文に出てくるかを調べる */
 function outOfOrder(chapters: Story["chapters"], lines: string[]): boolean {
@@ -79,6 +80,37 @@ export function Field(props: {
       ) : (
         <input value={value} placeholder={placeholder} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
       )}
+    </label>
+  );
+}
+
+const FORBIDDEN_NOTE = {
+  この話: "ガチャのあらすじ、場面構成の作成、この話の本文の執筆(再生成を含む)で、厳守の決まりとして渡します。ほかの話には効きません。",
+  この物語: "章構成の作成と、すべての章の本文の執筆(再生成を含む)で、厳守の決まりとして渡します。",
+  この章: "この章の本文を書くとき(再生成を含む)だけ、厳守の決まりとして渡します。ほかの章には効きません。",
+} as const;
+
+/**
+ * 禁止事項(その話・物語・章で書かないこと)の入力欄。1行に1つ、または読点で区切る。
+ * scope は効く範囲の呼び方。
+ */
+export function ForbiddenField(props: { scope: keyof typeof FORBIDDEN_NOTE; value: string | undefined; onChange: (v: string | undefined) => void; disabled?: boolean }) {
+  const { scope } = props;
+  const items = parseForbidden(props.value);
+  return (
+    <label className="field">
+      <span>禁止事項({scope}で書かないこと。1行に1つ、または「、」で区切る)</span>
+      <textarea
+        rows={2}
+        value={props.value ?? ""}
+        disabled={props.disabled}
+        placeholder={"例:料理\n例:主人公が正体を明かす、魔法を使う"}
+        onChange={(e) => props.onChange(e.target.value.trim() ? e.target.value : undefined)}
+      />
+      <small className="muted">
+        {items.length ? `${items.length}件:${items.join(" / ")}。` : ""}
+        {FORBIDDEN_NOTE[scope]}校閲でも、書かれていないかを点検します。
+      </small>
     </label>
   );
 }

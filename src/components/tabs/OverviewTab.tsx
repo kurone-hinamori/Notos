@@ -1,6 +1,6 @@
 import type { Story } from "../../types";
 import type { Mutate } from "../StoryDetail";
-import { Field, LinesField, Section } from "../ui";
+import { Field, ForbiddenField, LinesField, Section } from "../ui";
 
 export function OverviewTab({ story, mutate }: { story: Story; mutate: Mutate }) {
   const short = story.form === "short";
@@ -27,6 +27,7 @@ export function OverviewTab({ story, mutate }: { story: Story; mutate: Mutate })
         />
         <Field label="あらすじ" rows={8} value={story.synopsis} onChange={(v) => mutate((s) => void (s.synopsis = v))} />
         <LinesField lines={story.lines ?? []} story={story} onChange={(lines) => mutate((s) => void (s.lines = lines))} />
+        <ForbiddenField scope={short ? "この話" : "この物語"} value={story.forbidden} onChange={(v) => mutate((s) => void (s.forbidden = v))} />
       </Section>
 
       <Section

@@ -188,7 +188,7 @@ export function useStoryManager(settings: Settings) {
         const a = ref.current as Anthology;
         const e = a.episodes[index];
         ctx.stage("あらすじを作成中");
-        const prep = { keywords: e.keywords, note: e.note ?? "", title: e.plannedTitle ?? "", lines: e.lines ?? [] };
+        const prep = { keywords: e.keywords, note: e.note ?? "", title: e.plannedTitle ?? "", lines: e.lines ?? [], forbidden: e.forbidden };
         for (let attempt = 0; ; attempt++) {
           const c = await pullConcept(ctx.settings, conceptRequestFor(a, index, prep), ctx.signal);
           if (c.title && c.synopsis) {
