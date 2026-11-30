@@ -1,6 +1,6 @@
 import type { Anthology, CharacterSheet, Concept, Entry, EntryKind, SharedCharacter, SharedContext, SharedEntry, Story } from "../types";
 import { emptyBible } from "../types";
-import type { ConceptRequest } from "./prompts";
+import { parseForbidden, type ConceptRequest } from "./prompts";
 import { buildRubyRules, indentParagraphs, withRubies, type AutoRuby } from "./notation";
 import { newId, sameName, splitScenes, tail as tailOf } from "./text";
 
@@ -124,7 +124,7 @@ export function sharedContextFor(a: Anthology, index: number): SharedContext {
 export function conceptRequestFor(
   a: Anthology,
   index: number,
-  prep: { keywords: string[]; note: string; title: string; lines: string[] },
+  prep: { keywords: string[]; note: string; title: string; lines: string[]; forbidden?: string },
 ): ConceptRequest {
   const e = a.episodes[index];
   return {
@@ -132,6 +132,7 @@ export function conceptRequestFor(
     note: prep.note,
     title: prep.title,
     lines: prep.lines,
+    forbidden: parseForbidden(prep.forbidden),
     genre: a.genre,
     avoidTitles: a.episodes.filter((x) => x.id !== e.id && x.title.trim()).map((x) => x.title),
     short: { chars: e.plan.scenes * e.plan.charsPerScene },
@@ -140,8 +141,9 @@ export function conceptRequestFor(
 }
 
 /** あらすじを話に確定させる */
-export function applyConcept(e: Story, c: Concept, keywords: string[], note: string, lines: string[]) {
+export function applyConcept(e: Story, c: Concept, keywords: string[], note: string, lines: string[], forbidden?: string) {
   Object.assign(e, { ...c, keywords, note, lines, status: "concept" });
+  if (forbidden !== undefined) e.forbidden = forbidden.trim() ? forbidden : undefined;
 }
 
 /** 話の設定資料・構成・本文を破棄する。concept が true ならあらすじも未決定に戻す(仕込みは残す)。 */

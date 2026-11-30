@@ -122,7 +122,7 @@ export function AnthologyDetail(props: {
 
   // ガチャの初期値は、話に保存してある「仕込み」(タイトル・キーワード・補足・セリフ)から作る
   const initialFor = (e: Story | undefined) =>
-    initialGacha(e?.keywords ?? a.keywords, e?.note ?? a.note, undefined, { title: e?.plannedTitle, lines: e?.lines });
+    initialGacha(e?.keywords ?? a.keywords, e?.note ?? a.note, undefined, { title: e?.plannedTitle, lines: e?.lines, forbidden: e?.forbidden });
   const gachaFor = (e: Story) => gachas[e.id] ?? initialFor(e);
   const updateGacha = (id: string) => (fn: (s: GachaState) => GachaState) =>
     setGachas((g) => ({ ...g, [id]: fn(g[id] ?? initialFor(a.episodes.find((e) => e.id === id))) }));
@@ -151,7 +151,7 @@ export function AnthologyDetail(props: {
     if (hasWork && !window.confirm(`第${i + 1}話の設定資料と本文を破棄して、ガチャからやり直します。よろしいですか?`)) return;
     setGachas((g) => ({
       ...g,
-      [e.id]: initialGacha(e.keywords, e.note ?? "", conceptOf(e), { title: e.plannedTitle, lines: e.lines }),
+      [e.id]: initialGacha(e.keywords, e.note ?? "", conceptOf(e), { title: e.plannedTitle, lines: e.lines, forbidden: e.forbidden }),
     }));
     mutate((d) => {
       resetEpisode(d.episodes[i], true);
@@ -214,8 +214,8 @@ export function AnthologyDetail(props: {
 
   const setCastIds = (i: number, ids: string[]) => mutate((d) => void (d.episodes[i].castIds = ids));
 
-  const decide = (i: number, c: Concept, keywords: string[], note: string, lines: string[]) =>
-    mutate((d) => applyConcept(d.episodes[i], c, keywords, note, lines));
+  const decide = (i: number, c: Concept, keywords: string[], note: string, lines: string[], forbidden?: string) =>
+    mutate((d) => applyConcept(d.episodes[i], c, keywords, note, lines, forbidden));
 
   return (
     <div className="page">
@@ -354,7 +354,7 @@ export function AnthologyDetail(props: {
                 start={(t) => props.start(t, index)}
                 stop={props.stop}
                 structureLocked={runningHere}
-                onDecide={(c, kws, note, lines) => decide(index, c, kws, note, lines)}
+                onDecide={(c, kws, note, lines, forbidden) => decide(index, c, kws, note, lines, forbidden)}
                 onRebuildFrom={() => rebuildFrom(index)}
                 onUpdateHistory={() => props.execute([{ episode: index, task: { kind: "all" }, historyOnly: true }])}
                 onPromoteEntry={(kind, e) => promoteEntry(index, kind, e)}
@@ -424,7 +424,7 @@ function EpisodePanel(props: {
   stop: () => void;
   /** 生成中は話の追加・削除・やり直しを禁止する(生成中の話の位置がずれるため) */
   structureLocked: boolean;
-  onDecide: (c: Concept, keywords: string[], note: string, lines: string[]) => void;
+  onDecide: (c: Concept, keywords: string[], note: string, lines: string[], forbidden?: string) => void;
   onRebuildFrom: () => void;
   onUpdateHistory: () => void;
   onPromoteEntry: (kind: EntryKind, e: Entry) => void;
@@ -495,12 +495,13 @@ function EpisodePanel(props: {
 
   // 概要が未決定のあいだは、ガチャ欄の入力(タイトル・キーワード・補足・セリフ)を「仕込み」として話に保存する。
   // おまかせ生成は、この仕込みを使ってあらすじを自動で作る。
-  const prep = JSON.stringify([props.gacha.keywords, props.gacha.note, props.gacha.title.trim(), parseLines(props.gacha.lines)]);
-  const saved = JSON.stringify([ep.keywords, ep.note ?? "", ep.plannedTitle ?? "", ep.lines ?? []]);
+  const forbiddenDraft = props.gacha.forbidden.trim() ? props.gacha.forbidden : "";
+  const prep = JSON.stringify([props.gacha.keywords, props.gacha.note, props.gacha.title.trim(), parseLines(props.gacha.lines), forbiddenDraft]);
+  const saved = JSON.stringify([ep.keywords, ep.note ?? "", ep.plannedTitle ?? "", ep.lines ?? [], ep.forbidden ?? ""]);
   useEffect(() => {
     if (!undecided || prep === saved) return;
-    const [keywords, note, title, lines] = JSON.parse(prep) as [string[], string, string, string[]];
-    props.mutate((s) => Object.assign(s, { keywords, note, plannedTitle: title, lines }));
+    const [keywords, note, title, lines, forbidden] = JSON.parse(prep) as [string[], string, string, string[], string];
+    props.mutate((s) => Object.assign(s, { keywords, note, plannedTitle: title, lines, forbidden: forbidden || undefined }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prep, saved, undecided]);
 
@@ -515,7 +516,7 @@ function EpisodePanel(props: {
         </div>
         <p className="muted small-text">
           約{target.toLocaleString()}字の1話完結の短編として案を考えます。他の話とタイトル・内容が被らないようにします。
-          ここに入力したタイトル・キーワード・補足・セリフ・出演者は保存され、ガチャを引かなくても「おまかせ」での生成時に使われます。
+          ここに入力したタイトル・キーワード・補足・セリフ・禁止事項・出演者は保存され、ガチャを引かなくても「おまかせ」での生成時に使われます。
         </p>
         <ConceptGacha
           settings={props.settings}
@@ -527,7 +528,7 @@ function EpisodePanel(props: {
           genre={a.genre}
           extra={picker}
           confirmLabel={`この案で第${n}話を決定 →`}
-          onConfirm={(p) => props.onDecide(p.concept, cleanKeywords(p.keywords), p.note, p.lines)}
+          onConfirm={(p) => props.onDecide(p.concept, cleanKeywords(p.keywords), p.note, p.lines, p.forbidden)}
         />
       </div>
     );

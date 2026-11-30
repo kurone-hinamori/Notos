@@ -5,7 +5,6 @@ import { sceneProofreadOf } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
 import { countChars, splitScenes } from "../../lib/text";
 import { IssueList, isOpenIssue, selectInTextarea } from "./IssueList";
-import { ForbiddenField } from "../ui";
 
 /** 指摘がどの場面のものか。場面ごとに校閲する前の指摘は、引用の場所から決める(見つからなければ -1) */
 function sceneOfIssue(it: Issue, scenes: string[]): number {
@@ -158,8 +157,6 @@ export function SceneBodyTab(props: {
             </p>
           )}
         </details>
-
-        <ForbiddenField scope="この話" value={story.forbidden} onChange={(v) => mutate((s) => void (s.forbidden = v))} />
 
         <textarea
           key={si}
