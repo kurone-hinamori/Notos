@@ -51,6 +51,37 @@ const linesText = (lines: string[]) =>
     .map((l) => `- ${l.replace(/^[「『【](.*[「『【].*[」』】])[」』】]$/, "$1")}`)
     .join("\n");
 
+/** 禁止事項の入力(1行に1つ、または読点で区切る)を項目に分ける */
+export function parseForbidden(text: string | undefined): string[] {
+  const items = (text ?? "")
+    .split(/[\n、,，;；]/)
+    .map((t) => t.replace(/^[\s　]*(?:[-・*●■]|\d+[.)．])?[\s　]*/, "").replace(/[。.\s　]+$/, "").trim())
+    .filter(Boolean);
+  return [...new Set(items)];
+}
+
+/** その章(短編集・連載では話)の本文で書かないこと。話全体の禁止事項と、章の禁止事項を合わせる */
+export function forbiddenOf(story: Story, ci: number): string[] {
+  return parseForbidden([story.forbidden, story.chapters[ci]?.forbidden].filter(Boolean).join("\n"));
+}
+
+/** 禁止事項の対象の呼び方(短編集・連載の話は「この話」、長編は「この章」) */
+const forbiddenScope = (story: Story) => (isShort(story) ? "この話" : "この章");
+
+/** 本文の執筆で、最後の方に置く禁止事項の指示 */
+function forbiddenRules(story: Story, ci: number): string {
+  const items = forbiddenOf(story, ci);
+  if (!items.length) return "";
+  const scope = forbiddenScope(story);
+  return `
+【${scope}で書かないこと(禁止事項・厳守)】
+${items.map((x) => `- ${x}`).join("\n")}
+- ${scope}の本文では、上のことを一切書かない。登場人物にさせない、起こさない、場面の中心にしない。
+- あらすじ・場面構成・直前の本文の流れに含まれていても書かない。その部分は別の行動や出来事に置き換えて、場面を成り立たせる。
+- 後の${isShort(story) ? "話" : "章"}で起きることとして先取りせず、${scope}では始めない。
+`;
+}
+
 /** 共通の登場人物をプロンプト用のテキストにする */
 export function sharedCharactersText(chars: SharedContext["characters"]): string {
   return chars
@@ -303,6 +334,11 @@ ${bibleToText(s.bible)}
 - 起承転結を意識し、前半で世界と人物を魅力的に提示し、中盤で状況を転換させ、終盤で伏線を回収して、最終章で物語を完結させる。
 - 設定資料の人物・地名・品物を活用し、各章の出来事が前後の章と因果でつながるようにする。矛盾や唐突な展開を避ける。
 - 最終章の最後の場面で、あらすじの結末にふさわしい形で物語を締めくくる。${
+        isShort(s) && parseForbidden(s.forbidden).length
+          ? `
+- この話では次のことを書かない(禁止事項・厳守):${parseForbidden(s.forbidden).join("、")}。plan にも beats にも入れず、別の出来事で話を組み立てる。`
+          : ""
+      }${
         s.lines?.length
           ? `
 
@@ -418,7 +454,9 @@ ${linesText(opts.later)}
 - これらは後の場面で使うので、この場面では誰にも言わせないこと(同じ意味の言い回しも避ける)。
 `
     : ""
-}本文のみを出力してください。`;
+}${forbiddenRules(story, ci)}本文のみを出力してください。${
+  forbiddenOf(story, ci).length ? `禁止事項(${forbiddenOf(story, ci).join("、")})は書かないこと。` : ""
+}`;
 
   return [
     { role: "system", content: system },
@@ -703,7 +741,7 @@ ${ch.body}
 本文に、次のような問題がないか点検してください。
 - 設定資料と食い違う人物の名前・呼称・年齢・外見・口調・能力・所持品・地名。
 - 前の章までの展開、同じ章内の出来事との時系列・事実の矛盾(死んだはずの人物が登場する、場所や時間の食い違いなど)。
-- 人物の呼び方や一人称の突然のブレ。${ch.acquire?.length ? `\n${ch.acquire
+- 人物の呼び方や一人称の突然のブレ。${forbiddenCheck(story, ci)}${ch.acquire?.length ? `\n${ch.acquire
         .map(
           (x) =>
             `- 「${x.name}」は、この章の${x.scene + 1}番目の場面(場面は空行で区切られている)で初めて手に入れる。それより前に、登場人物が「${x.name}」を持っている・使っている描写がないか(話題にするだけならよい)。また、その場面で実際に「${x.name}」そのものを手に入れているか(手に入れていない、別のものにすり替わっている場合は問題として挙げる)。`,
@@ -718,6 +756,14 @@ ${bracketRules(story)}
 問題がなければ issues は空配列にしてください。`,
     },
   ];
+}
+
+/** 校閲で、禁止事項が書かれていないかも点検する */
+function forbiddenCheck(story: Story, ci: number): string {
+  const items = forbiddenOf(story, ci);
+  if (!items.length) return "";
+  return `
+- ${forbiddenScope(story)}では書かないことになっている「${items.join("」「")}」が書かれていないか(書かれていれば問題として挙げる。置き換えで直せない場合は replacement を空文字にする)。`;
 }
 
 /** 章の中の1場面だけを、それより前の展開と照らして点検する */
@@ -741,7 +787,7 @@ ${scope.text}
 【点検する本文】に、次のような問題がないか点検してください。
 - 設定資料と食い違う人物の名前・呼称・年齢・外見・口調・能力・所持品・地名。
 - それより前の展開や、この場面の中の出来事との時系列・事実の矛盾(死んだはずの人物が登場する、場所や時間の食い違いなど)。
-- 人物の呼び方や一人称の突然のブレ。${scope.acquire.length ? `\n${scope.acquire.join("\n")}` : ""}
+- 人物の呼び方や一人称の突然のブレ。${forbiddenCheck(story, ci)}${scope.acquire.length ? `\n${scope.acquire.join("\n")}` : ""}
 
 ${bracketRules(story)}
 見つかった問題だけを issues に列挙してください(最大10件)。参考の本文の中の問題は挙げないでください。

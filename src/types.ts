@@ -100,6 +100,8 @@ export interface Chapter {
   acquire?: { name: string; scene: number }[];
   /** カクヨム連載:場面(=連載1回分)ごとのサブタイトル */
   sceneTitles?: string[];
+  /** この章の本文で書かないこと(禁止事項)。1行に1つ、または読点で区切る */
+  forbidden?: string;
 }
 
 export type StoryStatus = "concept" | "producing" | "done";
@@ -140,6 +142,8 @@ export interface Story {
   shared?: SharedContext;
   /** 表紙・挿絵など(長編のみ。短編集・連載は全体で持つ) */
   art?: ArtSet;
+  /** 短編集・連載の話で、この話の本文で書かないこと(禁止事項)。1行に1つ、または読点で区切る */
+  forbidden?: string;
 }
 
 /** 短編集の共通の登場人物。話をまたいで同一人物として扱う。 */

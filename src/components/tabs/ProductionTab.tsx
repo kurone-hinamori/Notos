@@ -4,7 +4,7 @@ import type { Task } from "../../lib/pipeline";
 import { sceneProofreadOf } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
 import { storyChars } from "../../lib/text";
-import { Section } from "../ui";
+import { ForbiddenField, Section } from "../ui";
 
 function NumberField(props: { label: string; value: number; min: number; max: number; step?: number; disabled?: boolean; onChange: (n: number) => void }) {
   return (
@@ -84,6 +84,12 @@ export function ProductionTab(props: {
           </p>
         )}
       </Section>
+
+      {short && (
+        <Section title="この話の禁止事項">
+          <ForbiddenField scope="この話" value={story.forbidden} onChange={(v) => mutate((s) => void (s.forbidden = v))} />
+        </Section>
+      )}
 
       <Section
         title="自動執筆"
