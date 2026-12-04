@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Anthology, AnthologyMode, CharacterSheet, Concept, Entry, EntryKind, Settings, SharedCharacter, SpeechRule, Story } from "../types";
-import type { Job, RunState } from "../hooks";
+import type { GachaControl, Job, RunState } from "../hooks";
 import type { Task } from "../lib/pipeline";
-import { generateSeriesTitles } from "../lib/pipeline";
+import { useAssist } from "../lib/assist";
 import { createEpisode, isUndecided } from "../lib/storage";
 import { anthologyBook } from "../lib/epub";
 import { countChars, storyChars } from "../lib/text";
 import { ConceptGacha, cleanKeywords, initialGacha, type GachaState } from "./ConceptGacha";
 import type { Mutate } from "./StoryDetail";
 import { ArtTab, type ArtControl } from "./tabs/ArtTab";
+import { isWeb } from "../lib/platform";
+import { keepPlace, readPlace } from "../lib/place";
 import { OverviewTab } from "./tabs/OverviewTab";
 import { ProductionTab } from "./tabs/ProductionTab";
 import { SceneBodyTab } from "./tabs/SceneBodyTab";
 import { BibleTab } from "./tabs/BibleTab";
 import { ExportTab } from "./tabs/ExportTab";
-import { BracketSelect, Field, RubyRulesEditor, Section, SectionMenu } from "./ui";
+import { BracketSelect, Field, PreviousStory, RubyRulesEditor, Section, SectionMenu } from "./ui";
 import { buildRubyRules } from "../lib/notation";
 import { CastEditor } from "./CastEditor";
 import {
@@ -65,9 +67,9 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number][0];
 
-/** 短編集とカクヨム連載で表示するタブと名前 */
+/** 短編集とカクヨム連載で表示するタブと名前(画像の作業は PC のアプリだけで行う) */
 const tabsFor = (serial: boolean) =>
-  TABS.filter(([id]) => serial || id !== "kakuyomu").map(([id, label]) => [id, serial && id === "info" ? "連載の情報" : label] as const);
+  TABS.filter(([id]) => (serial || id !== "kakuyomu") && (!isWeb || id !== "art")).map(([id, label]) => [id, serial && id === "info" ? "連載の情報" : label] as const);
 
 const REBUILD_CONCEPT_QUESTION =
   "あらすじも作り直しますか?\n\n" +
@@ -98,6 +100,7 @@ export function AnthologyDetail(props: {
   execute: (jobs: Job[]) => void;
   stop: () => void;
   art: ArtControl;
+  gacha: GachaControl;
   onBack: () => void;
   /** 複製して作り直す(新しく作れるのはカクヨム連載だけなので、短編集では渡さない) */
   onDuplicate?: () => void;
@@ -105,8 +108,9 @@ export function AnthologyDetail(props: {
   const { anthology: a, run, mutate } = props;
   const serial = isKakuyomu(a);
   const [tab, setTab] = useState<TabId>("episodes");
-  const [selected, setSelected] = useState(() => Math.max(0, a.episodes.findIndex((e) => e.status !== "done")));
-  // 話ごとのガチャの状態(話を切り替えても、引いた案や引いている最中の結果を失わないようにここで持つ)
+  const [selected, setSelected] = useState(() => readPlace(a.id) ?? Math.max(0, a.episodes.findIndex((e) => e.status !== "done")));
+  useEffect(() => keepPlace(a.id, selected), [a.id, selected]);
+  // 話ごとのガチャの入力(話を切り替えても失わないようにここで持つ。引いた案は PC とブラウザーで共有する)
   const [gachas, setGachas] = useState<Record<string, GachaState>>({});
 
   const mine = run.docId === a.id;
@@ -122,7 +126,7 @@ export function AnthologyDetail(props: {
 
   // ガチャの初期値は、話に保存してある「仕込み」(タイトル・キーワード・補足・セリフ)から作る
   const initialFor = (e: Story | undefined) =>
-    initialGacha(e?.keywords ?? a.keywords, e?.note ?? a.note, undefined, { title: e?.plannedTitle, lines: e?.lines, forbidden: e?.forbidden });
+    initialGacha(e?.keywords ?? a.keywords, e?.note ?? a.note, { title: e?.plannedTitle, lines: e?.lines, forbidden: e?.forbidden });
   const gachaFor = (e: Story) => gachas[e.id] ?? initialFor(e);
   const updateGacha = (id: string) => (fn: (s: GachaState) => GachaState) =>
     setGachas((g) => ({ ...g, [id]: fn(g[id] ?? initialFor(a.episodes.find((e) => e.id === id))) }));
@@ -148,11 +152,12 @@ export function AnthologyDetail(props: {
   const redoEpisode = (i: number) => {
     const e = a.episodes[i];
     const hasWork = e.bible.generated || e.chapters.length > 0;
-    if (hasWork && !window.confirm(`第${i + 1}話の設定資料と本文を破棄して、ガチャからやり直します。よろしいですか?`)) return;
+    if (hasWork && !window.confirm(`第${i + 1}話の設定資料と本文を作り直すために、ガチャからやり直します。今の内容は「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。よろしいですか?`)) return;
     setGachas((g) => ({
       ...g,
-      [e.id]: initialGacha(e.keywords, e.note ?? "", conceptOf(e), { title: e.plannedTitle, lines: e.lines, forbidden: e.forbidden }),
+      [e.id]: initialGacha(e.keywords, e.note ?? "", { title: e.plannedTitle, lines: e.lines, forbidden: e.forbidden }),
     }));
+    props.gacha.reset([e.id], [{ concept: conceptOf(e), keywords: [...e.keywords], note: e.note ?? "", lines: e.lines ?? [], forbidden: e.forbidden, origin: true }]);
     mutate((d) => {
       resetEpisode(d.episodes[i], true);
       clearHistory(d, [e.id]);
@@ -165,10 +170,11 @@ export function AnthologyDetail(props: {
    */
   const rebuildFrom = (i: number) => {
     const count = a.episodes.length - i;
-    if (!window.confirm(`第${i + 1}話から最後まで(${count}話)の設定資料・構成・本文を破棄して、順に作り直します。よろしいですか?`)) return;
+    if (!window.confirm(`第${i + 1}話から最後まで(${count}話)の設定資料・構成・本文を、順に作り直します。今の内容は話ごとに「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。よろしいですか?`)) return;
     const concept = window.confirm(REBUILD_CONCEPT_QUESTION);
     const ids = a.episodes.slice(i).map((e) => e.id);
     setGachas((g) => Object.fromEntries(Object.entries(g).filter(([id]) => !ids.includes(id))));
+    props.gacha.reset(ids, []);
     mutate((d) => {
       d.episodes.slice(i).forEach((e) => resetEpisode(e, concept));
       clearHistory(d, ids);
@@ -350,6 +356,14 @@ export function AnthologyDetail(props: {
                 run={run}
                 gacha={gachaFor(ep)}
                 updateGacha={updateGacha(ep.id)}
+                onStep={(d) => {
+                  const to = a.episodes[index + d];
+                  if (!to) return;
+                  // 次の話は最初から、前の話は最後の回から読む
+                  keepPlace(to.id, d > 0 ? 0 : 99);
+                  setSelected(index + d);
+                }}
+                pulls={props.gacha}
                 mutate={mutateEpisode(index)}
                 start={(t) => props.start(t, index)}
                 stop={props.stop}
@@ -419,6 +433,9 @@ function EpisodePanel(props: {
   run: RunState;
   gacha: GachaState;
   updateGacha: (fn: (s: GachaState) => GachaState) => void;
+  pulls: GachaControl;
+  /** 隣の話へ移る */
+  onStep: (d: 1 | -1) => void;
   mutate: Mutate;
   start: (t: Task) => void;
   stop: () => void;
@@ -498,8 +515,17 @@ function EpisodePanel(props: {
   const forbiddenDraft = props.gacha.forbidden.trim() ? props.gacha.forbidden : "";
   const prep = JSON.stringify([props.gacha.keywords, props.gacha.note, props.gacha.title.trim(), parseLines(props.gacha.lines), forbiddenDraft]);
   const saved = JSON.stringify([ep.keywords, ep.note ?? "", ep.plannedTitle ?? "", ep.lines ?? [], ep.forbidden ?? ""]);
+  const seen = useRef("");
   useEffect(() => {
+    const typed = seen.current !== "" && seen.current !== prep;
+    seen.current = prep;
     if (!undecided || prep === saved) return;
+    if (!typed) {
+      // 入力欄はそのままで、話の方が変わった(PC とブラウザーの両方で開いていて、相手が直した)ときは、入力欄を合わせる
+      const [keywords, note, title, lines, forbidden] = JSON.parse(saved) as [string[], string, string, string[], string];
+      props.updateGacha((s) => ({ ...s, keywords, note, title, lines: lines.join("\n"), forbidden }));
+      return;
+    }
     const [keywords, note, title, lines, forbidden] = JSON.parse(prep) as [string[], string, string, string[], string];
     props.mutate((s) => Object.assign(s, { keywords, note, plannedTitle: title, lines, forbidden: forbidden || undefined }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -514,12 +540,14 @@ function EpisodePanel(props: {
             この話を削除
           </button>
         </div>
+        <PreviousStory story={ep} running={props.structureLocked} mutate={props.mutate} />
         <p className="muted small-text">
           約{target.toLocaleString()}字の1話完結の短編として案を考えます。他の話とタイトル・内容が被らないようにします。
           ここに入力したタイトル・キーワード・補足・セリフ・禁止事項・出演者は保存され、ガチャを引かなくても「おまかせ」での生成時に使われます。
         </p>
         <ConceptGacha
-          settings={props.settings}
+          id={ep.id}
+          control={props.pulls}
           state={props.gacha}
           update={props.updateGacha}
           short={{ chars: target }}
@@ -536,11 +564,11 @@ function EpisodePanel(props: {
 
   return (
     <div className="stack grow">
-      <div className="row between">
+      <div className="row between wrap">
         <h3>
           第{n}話「{ep.title}」
         </h3>
-        <div className="row">
+        <div className="row wrap">
           {runningThis && <span className="running">● {run.stage}</span>}
           <button
             className="small"
@@ -573,6 +601,7 @@ function EpisodePanel(props: {
           </button>
         </div>
       </div>
+      <PreviousStory story={ep} running={run.running} mutate={props.mutate} />
       <nav className="tabs">
         {(
           [
@@ -611,7 +640,7 @@ function EpisodePanel(props: {
           disabled={run.running && run.storyId !== ep.id}
         />
       )}
-      {tab === "body" && <SceneBodyTab story={ep} mutate={props.mutate} start={props.start} running={run.running} serial={serial} hasSpeechRules={(a.speechRules ?? []).some((r) => r.who.trim())} />}
+      {tab === "body" && <SceneBodyTab story={ep} mutate={props.mutate} start={props.start} running={run.running} serial={serial} onStep={(d) => props.onStep(d)} prevEpisode={index > 0} nextEpisode={index < a.episodes.length - 1} hasSpeechRules={(a.speechRules ?? []).some((r) => r.who.trim())} />}
       {tab === "bible" && !serial && (
         <BibleTab
           story={ep}
@@ -832,9 +861,8 @@ function InfoTab({
                   for (const x of e.bible.characters) if (sameName(x.name, c.name)) x.bracket = c.bracket;
             })
           }
-          settings={settings}
+          id={a.id}
           context={{ title: a.title, keywords: a.keywords, note: a.note, world: a.world ?? "" }}
-          onWorld={(w) => mutate((d) => void (d.world = w))}
           episodeLabel={label}
         />
       </Section>
@@ -842,7 +870,7 @@ function InfoTab({
         <SharedEntriesEditor
           shared={a.shared ?? {}}
           onChange={(fn) => mutate((d) => void (d.shared = fn(d.shared ?? {})))}
-          settings={settings}
+          id={a.id}
           context={{ title: a.title, keywords: a.keywords, note: a.note, world: a.world ?? "", cast: (a.cast ?? []).map((c) => c.name) }}
           episodeLabel={label}
           episodes={a.episodes.map((e, i) => ({ id: e.id, label: `第${i + 1}話${e.title ? `「${e.title}」` : ""}` }))}
@@ -894,49 +922,34 @@ function SpeechRulesEditor({ rules, onChange }: { rules: SpeechRule[]; onChange:
 
 /** 連載の名前(作品名)の入力欄。ガチャで案を出し、選んだ案を作品名にする */
 function TitleField({ anthology: a, settings, onChange }: { anthology: Anthology; settings: Settings; onChange: (v: string) => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [ideas, setIdeas] = useState<string[]>([]);
-  const abort = useRef<AbortController | null>(null);
+  const { run, start, stop } = useAssist(`${a.id}:titles`);
+  const { busy, error } = run;
+  const ideas = run.titles ?? [];
   const serial = isKakuyomu(a);
 
-  const pull = async () => {
-    setBusy(true);
-    setError("");
-    abort.current = new AbortController();
-    try {
-      const list = await generateSeriesTitles(
-        settings,
-        {
-          current: a.title,
-          genre: a.genre ?? "",
-          world: a.world ?? "",
-          keywords: a.keywords,
-          note: a.note,
-          cast: (a.cast ?? []).map((c) => `${c.name}(${c.role})`),
-          episodes: a.episodes.filter((e) => !isUndecided(e)).map((e) => ({ title: e.title, synopsis: e.synopsis })),
-        },
-        abort.current.signal,
-      );
-      setIdeas(list);
-      if (!list.length) setError("案を作れませんでした。もう一度引いてください。");
-    } catch (e) {
-      if (!abort.current?.signal.aborted) setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      abort.current = null;
-    }
-  };
+  const pull = () =>
+    start({
+      kind: "titles",
+      opts: {
+        current: a.title,
+        genre: a.genre ?? "",
+        world: a.world ?? "",
+        keywords: a.keywords,
+        note: a.note,
+        cast: (a.cast ?? []).map((c) => `${c.name}(${c.role})`),
+        episodes: a.episodes.filter((e) => !isUndecided(e)).map((e) => ({ title: e.title, synopsis: e.synopsis })),
+      },
+    });
 
   return (
     <div className="field">
       <span>{serial ? "連載の名前(作品名)" : "タイトル"}</span>
       <div className="row">
         <input className="grow" value={a.title} onChange={(e) => onChange(e.target.value)} />
-        <button disabled={busy || !settings.model} onClick={(e) => (e.preventDefault(), void pull())}>
+        <button disabled={busy || !settings.model} onClick={(e) => (e.preventDefault(), pull())}>
           {busy ? "考え中…" : "🎲 ガチャで考える"}
         </button>
-        {busy && <button onClick={(e) => (e.preventDefault(), abort.current?.abort())}>中止</button>}
+        {busy && <button onClick={(e) => (e.preventDefault(), stop())}>中止</button>}
       </div>
       {error && <small className="error">{error}</small>}
       {ideas.length > 0 && (

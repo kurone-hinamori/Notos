@@ -3,13 +3,14 @@ import type { Settings, Story } from "../types";
 import type { RunState } from "../hooks";
 import type { Task } from "../lib/pipeline";
 import { storyChars } from "../lib/text";
-import { StatusBadge } from "./ui";
+import { PreviousStory, StatusBadge } from "./ui";
 import { OverviewTab } from "./tabs/OverviewTab";
 import { BodyTab } from "./tabs/BodyTab";
 import { BibleTab } from "./tabs/BibleTab";
 import { ProductionTab } from "./tabs/ProductionTab";
 import { ExportTab } from "./tabs/ExportTab";
 import { ArtTab, type ArtControl } from "./tabs/ArtTab";
+import { isWeb } from "../lib/platform";
 import { novelBook } from "../lib/epub";
 
 export type Mutate = (m: (draft: Story) => void) => void;
@@ -63,7 +64,8 @@ export function StoryDetail(props: {
       </header>
 
       <nav className="tabs">
-        {TABS.map(([id, label]) => (
+        {/* 画像の作業は PC のアプリだけで行う */}
+        {TABS.filter(([id]) => !isWeb || id !== "art").map(([id, label]) => (
           <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
             {label}
           </button>
@@ -72,6 +74,7 @@ export function StoryDetail(props: {
 
       {busyElsewhere && <p className="notice">別の物語を生成中のため、生成は開始できません。</p>}
 
+      <PreviousStory story={story} running={run.running} mutate={mutate} />
       {tab === "overview" && <OverviewTab story={story} mutate={mutate} />}
       {tab === "production" && (
         <ProductionTab story={story} run={run} mutate={mutate} start={props.start} stop={props.stop} disabled={busyElsewhere} />

@@ -1,11 +1,10 @@
-import { useRef, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { writeFile } from "@tauri-apps/plugin-fs";
+import { useEffect, useState } from "react";
 import type { Anthology, KakuyomuInfo, Settings } from "../types";
 import { KAKUYOMU_CATCHCOPY_MAX, KAKUYOMU_FIXED_TAGS, KAKUYOMU_POST_MAX, KAKUYOMU_POST_MIN, KAKUYOMU_TAGS_MAX, withFixedTags } from "../types";
 import type { Task } from "../lib/pipeline";
-import { generateKakuyomuInfo } from "../lib/pipeline";
+import { useAssist } from "../lib/assist";
 import { isUndecided } from "../lib/storage";
+import { saveFile } from "../lib/platform";
 import { kakuyomuPostsOf, postsOf } from "../lib/anthology";
 import { countChars } from "../lib/text";
 import { Section } from "./ui";
@@ -51,6 +50,8 @@ function CopyButton({ text, label = "コピー" }: { text: string; label?: strin
   );
 }
 
+const parseTags = (text: string) => [...new Set(text.split(/[,、，\s#＃]+/).map((t) => t.trim()).filter(Boolean))].filter((t) => !KAKUYOMU_FIXED_TAGS.includes(t));
+
 /** カクヨムの掲載情報(キャッチコピー・紹介文・タグ)の編集と自動作成 */
 export function KakuyomuInfoEditor(props: { anthology: Anthology; mutate: MutateAnthology; settings: Settings }) {
   const { anthology: a, mutate } = props;
@@ -59,39 +60,28 @@ export function KakuyomuInfoEditor(props: { anthology: Anthology; mutate: Mutate
   const info: KakuyomuInfo = { ...stored, tags: withFixedTags(stored.tags) };
   const free = (tags: string[]) => tags.filter((t) => !KAKUYOMU_FIXED_TAGS.includes(t));
   const [tagText, setTagText] = useState(free(info.tags).join("、"));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const abort = useRef<AbortController | null>(null);
+  const { run, start, stop } = useAssist(`${a.id}:kakuyomu`);
+  const { busy, error } = run;
+  // 自動で作ったときや、もう一方の画面で直したときに、入力欄を合わせる(入力の途中の区切り文字は残す)
+  const tags = free(info.tags).join("、");
+  useEffect(() => setTagText((t) => (parseTags(t).join("、") === tags ? t : tags)), [tags]);
 
   const setInfo = (patch: Partial<KakuyomuInfo>) =>
     mutate((d) => void (d.kakuyomu = { ...(d.kakuyomu ?? { catchcopy: "", introduction: "", tags: [] }), ...patch }));
 
-  const generate = async () => {
-    setBusy(true);
-    setError("");
-    abort.current = new AbortController();
-    try {
-      const r = await generateKakuyomuInfo(
-        props.settings,
-        {
-          title: a.title,
-          genre: a.genre ?? "",
-          world: a.world ?? "",
-          keywords: a.keywords,
-          cast: (a.cast ?? []).map((c) => `${c.name}(${c.role})`),
-          episodes: a.episodes.filter((e) => !isUndecided(e)).map((e) => ({ title: e.title, synopsis: e.synopsis })),
-        },
-        abort.current.signal,
-      );
-      setInfo(r);
-      setTagText(free(r.tags).join("、"));
-    } catch (e) {
-      if (!abort.current?.signal.aborted) setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      abort.current = null;
-    }
-  };
+  const generate = () =>
+    start({
+      kind: "kakuyomu",
+      docId: a.id,
+      opts: {
+        title: a.title,
+        genre: a.genre ?? "",
+        world: a.world ?? "",
+        keywords: a.keywords,
+        cast: (a.cast ?? []).map((c) => `${c.name}(${c.role})`),
+        episodes: a.episodes.filter((e) => !isUndecided(e)).map((e) => ({ title: e.title, synopsis: e.synopsis })),
+      },
+    });
 
   const ccOver = len(info.catchcopy) > KAKUYOMU_CATCHCOPY_MAX;
   const tagsOver = info.tags.length > KAKUYOMU_TAGS_MAX;
@@ -99,10 +89,10 @@ export function KakuyomuInfoEditor(props: { anthology: Anthology; mutate: Mutate
   return (
     <div className="stack">
       <div className="row wrap">
-        <button className="primary" disabled={busy} onClick={() => void generate()}>
+        <button className="primary" disabled={busy} onClick={generate}>
           {busy ? "考え中…" : "🎲 キャッチコピー・紹介文・タグを自動で作る"}
         </button>
-        {busy && <button onClick={() => abort.current?.abort()}>中止</button>}
+        {busy && <button onClick={stop}>中止</button>}
         <span className="muted small-text">連載の名前・ジャンル・世界観・共通の登場人物と、概要が決まっている話のあらすじから考えます。</span>
       </div>
       {error && <p className="error">{error}</p>}
@@ -142,7 +132,7 @@ export function KakuyomuInfoEditor(props: { anthology: Anthology; mutate: Mutate
           placeholder="例:異世界ファンタジー、成り上がり、ハッピーエンド"
           onChange={(e) => {
             setTagText(e.target.value);
-            setInfo({ tags: withFixedTags([...new Set(e.target.value.split(/[,、，\s#＃]+/).map((t) => t.trim()).filter(Boolean))]) });
+            setInfo({ tags: withFixedTags(parseTags(e.target.value)) });
           }}
         />
         {info.tags.length > 0 && (
@@ -192,10 +182,8 @@ export function KakuyomuPosts(props: {
     }
     try {
       const safe = a.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "kakuyomu";
-      const path = await save({ defaultPath: `${safe}_カクヨム投稿用.txt`, filters: [{ name: "テキスト", extensions: ["txt"] }] });
-      if (!path) return;
-      await writeFile(path, new TextEncoder().encode(lines.join("\n\n")));
-      setMessage(`保存しました:${path}`);
+      const saved = await saveFile(`${safe}_カクヨム投稿用.txt`, { name: "テキスト", extensions: ["txt"] }, async () => new TextEncoder().encode(lines.join("\n\n")));
+      if (saved) setMessage(saved);
     } catch (e) {
       setMessage(`保存に失敗しました:${e instanceof Error ? e.message : String(e)}`);
     }

@@ -9,7 +9,7 @@
     }
   },
   "productName": "Notos",
-  "version": "0.8.26",
+  "version": "0.9.0",
   "app": {
     "security": {
       "csp": null
@@ -21,7 +21,8 @@
         "label": "main",
         "height": 820,
         "minWidth": 960,
-        "title": "Notos"
+        "title": "Notos",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
       }
     ]
   },

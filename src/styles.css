@@ -221,3 +221,63 @@ details > summary .small { margin-left: 8px; }
 .gacha-waiting p { margin: 0; font-weight: 600; }
 .spinner { width: 36px; height: 36px; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--strong); animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* 外出先のブラウザー(Web版)。幅の狭い画面では、左のメニューをしまって1列に並べる */
+.top-bar { display: none; }
+.web-steps { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 6px; }
+.web-steps pre { margin: 4px 0; padding: 6px 10px; background: var(--hover); border-radius: var(--radius); overflow-x: auto; user-select: all; }
+@supports (height: 100dvh) { .app { height: 100dvh; } }
+
+/* 話の一覧の中に場面の一覧がある画面では、本文の幅が足りなくなるので、場面の一覧を上に並べる */
+@media (max-width: 1250px) {
+  .editor .editor { grid-template-columns: minmax(0, 1fr); }
+  .editor .editor .chapter-list { position: static; flex-direction: row; max-height: none; overflow-x: auto; padding-bottom: 4px; }
+  .editor .editor .chapter-list button { flex: 0 0 auto; max-width: 180px; }
+  .editor .editor .chapter-list button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 900px) {
+  .app { flex-direction: column; }
+  .top-bar {
+    display: flex; align-items: center; gap: 12px; flex-shrink: 0; background: var(--panel); border-bottom: 1px solid var(--line);
+    padding: calc(6px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 6px calc(12px + env(safe-area-inset-left));
+  }
+  .top-bar button { font-size: 18px; padding: 4px 12px; }
+  .top-bar .brand { font-size: 16px; padding: 0; }
+  .top-bar .running { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .side { display: none; }
+  .menu-open .side { display: flex; position: fixed; inset: 0 auto 0 0; z-index: 41; width: 240px; overflow-y: auto; padding-top: calc(20px + env(safe-area-inset-top)); padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  .side-shade { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.5); }
+  .main { min-height: 0; padding: 0 16px calc(40px + env(safe-area-inset-bottom)); }
+  .page-head { flex-wrap: wrap; align-items: flex-start; }
+  .page-head .row { flex-wrap: wrap; }
+  .tabs { overflow-x: auto; }
+  .tabs button { flex-shrink: 0; white-space: nowrap; padding: 8px 12px; }
+  .two-col, .info-layout, .editor { grid-template-columns: minmax(0, 1fr); }
+  .chapter-list, .section-menu { position: static; flex-direction: row; max-height: none; overflow-x: auto; padding-bottom: 4px; }
+  .chapter-list button, .section-menu button { flex: 0 0 auto; max-width: 200px; }
+  .chapter-list button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-head { flex-wrap: wrap; gap: 8px; }
+}
+@media (max-width: 560px) {
+  .main { padding-left: 10px; padding-right: 10px; }
+  .card { padding: 12px; }
+  .three-col, .history-list li { grid-template-columns: minmax(0, 1fr); }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .search { width: 100%; }
+  .notice { flex-wrap: wrap; }
+}
+/* 指で押しやすくする。iPad・iPhone は、16px より小さい入力欄に触れると画面が拡大されてしまう */
+.scene-main { scroll-margin-top: 60px; }
+.reader { font-family: "Yu Mincho", "游明朝", "Hiragino Mincho ProN", serif; font-size: max(17px, var(--body-font-size, 17px)); line-height: 2; max-width: 42em; }
+.reader p { margin: 0; min-height: 1em; overflow-wrap: anywhere; }
+.offline { border-style: dashed; }
+@media (pointer: coarse) {
+  /* 本文の欄の中ではなく、画面全体をスクロールして読めるようにする */
+  .body-editor { field-sizing: content; min-height: 65vh; }
+  input, textarea, select { font-size: 16px; }
+  .body-editor { font-size: max(16px, var(--body-font-size, 16px)); }
+  button { min-height: 40px; }
+  button.small { min-height: 34px; padding: 4px 12px; font-size: 13px; }
+  button.link, .chip button { min-height: 0; }
+  input[type="checkbox"] { width: 20px; height: 20px; flex-shrink: 0; }
+}

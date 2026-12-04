@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import type { Anthology, Settings, Story } from "./types";
+import type { Anthology, Doc, Settings, Story } from "./types";
 import { isAnthology } from "./types";
 import { duplicateAnthology as duplicateAnthologyDoc } from "./lib/anthology";
 
@@ -9,7 +9,12 @@ const DUPLICATE_QUESTION =
   "[OK] 引き継ぐ(設定資料・本文は作り直します)\n" +
   "[キャンセル] 引き継がない(各話の仕込みだけ残して、ガチャ・おまかせからやり直します)";
 import { loadSettings, loadSettingsFile, loadStory, persistSettings } from "./lib/storage";
-import { useStoryManager } from "./hooks";
+import { useStoryManager, type StoryManager } from "./hooks";
+import { isWeb } from "./lib/platform";
+import { useWebHost } from "./web/host";
+import { useRemoteSession, type Saved } from "./web/client";
+import { idbStore } from "./web/store";
+import { AssistContext } from "./lib/assist";
 import { StoryList } from "./components/StoryList";
 import { StoryDetail } from "./components/StoryDetail";
 import { NewAnthology } from "./components/NewAnthology";
@@ -28,10 +33,17 @@ type View =
   | { name: "serial-new" }
   | { name: "serial"; id: string };
 
-export default function App() {
+/** 作品を開く画面 */
+function viewOf(doc: Doc): View {
+  if (!isAnthology(doc)) return { name: "detail", id: doc.id };
+  return doc.format === "kakuyomu" ? { name: "serial", id: doc.id } : { name: "anthology", id: doc.id };
+}
+
+export default isWeb ? WebApp : DesktopApp;
+
+/** PC のアプリ。作品の保存と本文の生成はここで行い、ブラウザーからの操作も受け付ける */
+function DesktopApp() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
-  const [view, setView] = useState<View>({ name: "serials" });
-  const [loadError, setLoadError] = useState("");
   const mgr = useStoryManager(settings);
 
   // 設定はファイルから読み直す(読み終わるまでは保存しない。古い値でファイルを上書きしないため)
@@ -46,11 +58,6 @@ export default function App() {
     if (settingsReady) persistSettings(settings);
   }, [settings, settingsReady]);
 
-  // 本文の文字の大きさを画面全体に反映する
-  useEffect(() => {
-    document.documentElement.style.setProperty("--body-font-size", `${settings.bodyFontSize}px`);
-  }, [settings.bodyFontSize]);
-
   // バージョンは左のメニューの一番下に出す(Boreas・Euros と同じ)
   const [version, setVersion] = useState("");
   useEffect(() => {
@@ -58,6 +65,81 @@ export default function App() {
       .then(setVersion)
       .catch(() => undefined);
   }, []);
+  const webStatus = useWebHost({ mgr, settings, setSettings, version, ready: settingsReady && !!version });
+
+  return <Workspace mgr={mgr} settings={settings} setSettings={setSettings} version={version} webStatus={webStatus} banner={<UpdateBanner />} />;
+}
+
+/** 外出先のブラウザー。一度開いた作品は、PC とつながっていなくても読める */
+function WebApp() {
+  const [store] = useState(() => idbStore<Saved>("notos"));
+  const s = useRemoteSession(store);
+  useEffect(() => {
+    void navigator.serviceWorker?.register("/sw.js").catch(() => undefined);
+  }, []);
+  if (!s.mgr || !s.settings) {
+    return (
+      <div className="gacha-waiting">
+        <div className="spinner" aria-hidden="true" />
+        <p>PC の Notos に接続しています…</p>
+        <small className="muted">つながらないときは、PC で Notos が起動しているか、Tailscale がオンになっているかを確認してください。</small>
+      </div>
+    );
+  }
+  const banner = (
+    <>
+      {!s.connected && (
+        <div className="banner offline">
+          <span className="grow">
+            PC とつながっていません(つなぎ直しています)。読むことはできます。
+            {(s.unsent || s.queued > 0) && `入力した内容${s.queued ? `と、頼んだ操作${s.queued}件` : ""}は、つながったら送ります。`}
+          </span>
+          {s.queued > 0 && (
+            <button className="small" onClick={s.cancelQueued}>
+              操作を取りやめる
+            </button>
+          )}
+        </div>
+      )}
+      {(s.error || s.conflict) && (
+        <div className="banner">
+          <span className="grow">{s.error || "同じ所が PC でも変わったため、PC の内容に合わせました。直した所が残っているか確認してください。"}</span>
+          <button className="small" onClick={s.dismiss}>
+            閉じる
+          </button>
+        </div>
+      )}
+    </>
+  );
+  return <Workspace mgr={s.mgr} settings={s.settings} setSettings={s.setSettings} version={s.version} webStatus="" banner={banner} />;
+}
+
+function Workspace(props: { mgr: StoryManager; settings: Settings; setSettings: (s: Settings) => void; version: string; webStatus: string; banner: ReactNode }) {
+  const { mgr, settings, setSettings, version } = props;
+  // ブラウザーでは、前に読んでいた作品(PC で開いている作品)から始める
+  const [view, setView] = useState<View>(() => (isWeb && mgr.doc ? viewOf(mgr.doc) : { name: "serials" }));
+  const [loadError, setLoadError] = useState("");
+  // 幅の狭い画面では、左のメニューを必要なときだけ出す
+  const [menu, setMenu] = useState(false);
+
+  // 本文の文字の大きさを画面全体に反映する
+  useEffect(() => {
+    document.documentElement.style.setProperty("--body-font-size", `${settings.bodyFontSize}px`);
+  }, [settings.bodyFontSize]);
+
+  // 開ける作品は1つなので、もう一方の画面(PC とブラウザー)で別の作品を開いたら、こちらも切り替える
+  useEffect(() => {
+    if (!("id" in view) || mgr.doc?.id === view.id) return;
+    const { doc } = mgr;
+    const next: View = doc
+      ? viewOf(doc)
+      : view.name === "serial"
+        ? { name: "serials" }
+        : view.name === "anthology"
+          ? { name: "anthologies" }
+          : { name: "list" };
+    setView(next);
+  }, [mgr.doc, view]);
 
   const openStory = async (id: string, tab?: string) => {
     setLoadError("");
@@ -80,7 +162,9 @@ export default function App() {
   };
 
   const go = async (v: View) => {
-    if (!mgr.run.running) await mgr.close();
+    setMenu(false);
+    // 書き込みを待つだけなので、ブラウザーで切れていても画面は移れるようにする
+    if (!mgr.run.running) await mgr.close().catch(() => undefined);
     setView(v);
   };
 
@@ -104,12 +188,18 @@ export default function App() {
   };
 
   const createAnthology = async (a: Anthology) => {
-    await mgr.adopt(a);
-    setView(a.format === "kakuyomu" ? { name: "serial", id: a.id } : { name: "anthology", id: a.id });
+    setLoadError("");
+    try {
+      await mgr.adopt(a);
+      setView(a.format === "kakuyomu" ? { name: "serial", id: a.id } : { name: "anthology", id: a.id });
+    } catch (e) {
+      setLoadError(`作成できませんでした:${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   /** 生成中のドキュメントを開く(サイドバーの「進捗を見る」) */
   const showRunning = () => {
+    setMenu(false);
     if (mgr.anthology) void openAnthology(mgr.anthology.id, mgr.anthology.format === "kakuyomu");
     else if (mgr.story) void openStory(mgr.story.id, "production");
   };
@@ -124,7 +214,16 @@ export default function App() {
   );
 
   return (
-    <div className="app">
+    <AssistContext.Provider value={mgr.assist}>
+    <div className={`app${menu ? " menu-open" : ""}`}>
+      <header className="top-bar">
+        <button aria-label="メニュー" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          ☰
+        </button>
+        <span className="brand">NOTOS</span>
+        {mgr.run.running && <small className="running">● {mgr.run.stage || "生成中"}</small>}
+      </header>
+      {menu && <div className="side-shade" onClick={() => setMenu(false)} />}
       <aside className="side">
         <div className="brand">NOTOS</div>
         <small className="nav-label">カクヨム連載</small>
@@ -150,7 +249,7 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <UpdateBanner />
+        {props.banner}
         {noModel && view.name !== "settings" && (
           <p className="notice">
             使用するモデルが未選択です。<button className="link" onClick={() => void go({ name: "settings" })}>設定画面</button>で選択してください。
@@ -175,12 +274,13 @@ export default function App() {
             execute={(jobs) => void mgr.execute(jobs)}
             stop={mgr.stop}
             art={mgr.art}
+            gacha={mgr.gacha}
             onBack={() => void go({ name: view.name === "serial" ? "serials" : "anthologies" })}
             onDuplicate={view.name === "serial" ? () => void duplicateAnthology(mgr.anthology!.id) : undefined}
           />
         )}
         {view.name === "list" && <StoryList onDelete={mgr.remove} key="novel" kind="novel" onOpen={(id, tab) => void openStory(id, tab)} />}
-        {view.name === "settings" && <SettingsView settings={settings} generating={mgr.run.running} onChange={setSettings} />}
+        {view.name === "settings" && <SettingsView settings={settings} generating={mgr.run.running} webStatus={props.webStatus} version={version} onChange={setSettings} />}
         {view.name === "detail" && mgr.story && mgr.story.id === view.id && (
           <StoryDetail
             key={mgr.story.id}
@@ -197,5 +297,6 @@ export default function App() {
         )}
       </main>
     </div>
+    </AssistContext.Provider>
   );
 }

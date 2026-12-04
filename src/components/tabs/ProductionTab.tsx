@@ -143,7 +143,7 @@ export function ProductionTab(props: {
           </button>
           <button
             disabled={locked || !story.bible.generated}
-            onClick={() => confirmThen(story.chapters.length > 0, `${outlineName}を作り直します。既存の本文はすべて失われます。`, () => props.start({ kind: "outline" }))}
+            onClick={() => confirmThen(story.chapters.length > 0, `${outlineName}を作り直します。今の本文は「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。`, () => props.start({ kind: "outline" }))}
           >
             {outlineName}を{story.chapters.length ? "作り直す" : "作成"}
           </button>

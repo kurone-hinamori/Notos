@@ -9,6 +9,7 @@
     "dialog:default",
     "fs:allow-write-file",
     "process:allow-restart",
+    "autostart:default",
     "updater:default",
     {
       "identifier": "http:default",

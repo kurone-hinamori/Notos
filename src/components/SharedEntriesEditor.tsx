@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
-import type { Entry, EntryKind, Settings, SharedEntry } from "../types";
-import { generateEntries } from "../lib/pipeline";
+import { useState } from "react";
+import type { EntryKind, SharedEntry } from "../types";
+import { useAssist } from "../lib/assist";
+import { sameName } from "../lib/text";
 import { ENTRY_KINDS, ENTRY_LABEL, toSharedEntry } from "../lib/anthology";
 
 type Shared = Partial<Record<EntryKind, SharedEntry[]>>;
@@ -15,7 +16,8 @@ const HINT: Record<EntryKind, string> = {
 export function SharedEntriesEditor(props: {
   shared: Shared;
   onChange: (fn: (shared: Shared) => Shared) => void;
-  settings: Settings;
+  /** 作品の id(新しく作っている途中なら、なし) */
+  id?: string;
   /** ガチャで考えるときの手がかり */
   context: { title: string; keywords: string[]; note: string; world: string; cast: string[] };
   /** 経緯の話の名前(例:第2話「…」) */
@@ -40,7 +42,8 @@ function KindEditor(props: {
   kind: EntryKind;
   shared: Shared;
   onChange: (fn: (shared: Shared) => Shared) => void;
-  settings: Settings;
+  /** 作品の id(新しく作っている途中なら、なし) */
+  id?: string;
   context: { title: string; keywords: string[]; note: string; world: string; cast: string[] };
   episodeLabel?: (episodeId: string) => string;
   episodes?: { id: string; label: string }[];
@@ -49,33 +52,15 @@ function KindEditor(props: {
   const episodes = props.episodes ?? [];
   const list = props.shared[kind] ?? [];
   const [count, setCount] = useState(2);
-  const [candidates, setCandidates] = useState<Entry[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const abort = useRef<AbortController | null>(null);
+  const { run, start, stop } = useAssist(`${props.id ?? "new"}:${kind}`);
+  const { busy, error } = run;
+  // 追加したものは候補から外す
+  const candidates = (run.entries ?? []).filter((c) => !list.some((x) => sameName(x.name, c.name)));
 
   const setList = (fn: (l: SharedEntry[]) => SharedEntry[]) => props.onChange((s) => ({ ...s, [kind]: fn(s[kind] ?? []) }));
   const patch = (i: number, p: Partial<SharedEntry>) => setList((l) => l.map((x, j) => (j === i ? { ...x, ...p } : x)));
 
-  const pull = async () => {
-    setBusy(true);
-    setError("");
-    abort.current = new AbortController();
-    try {
-      const r = await generateEntries(
-        props.settings,
-        { kind, ...props.context, existing: list.map((e) => e.name), count },
-        abort.current.signal,
-      );
-      if (!r.length) throw new Error("うまく生成できませんでした。もう一度引いてください。");
-      setCandidates(r);
-    } catch (e) {
-      if (!abort.current?.signal.aborted) setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      abort.current = null;
-    }
-  };
+  const pull = () => start({ kind: "entries", opts: { kind, ...props.context, existing: list.map((e) => e.name), count } });
 
   return (
     <div className="stack">
@@ -174,10 +159,10 @@ function KindEditor(props: {
           <input type="number" min={1} max={5} value={count} style={{ width: 60 }} onChange={(e) => setCount(Math.min(5, Math.max(1, Number(e.target.value) || 1)))} />
           件を
         </label>
-        <button disabled={busy} onClick={() => void pull()}>
+        <button disabled={busy} onClick={pull}>
           {busy ? "考え中…" : candidates.length ? "🎲 ガチャを引き直す" : "🎲 ガチャで考える"}
         </button>
-        {busy && <button onClick={() => abort.current?.abort()}>中止</button>}
+        {busy && <button onClick={stop}>中止</button>}
       </div>
       {error && <p className="error">{error}</p>}
       {candidates.length > 0 && (
@@ -188,10 +173,7 @@ function KindEditor(props: {
                 <strong>{c.name}</strong>
                 <button
                   className="small primary"
-                  onClick={() => {
-                    setList((l) => [...l, toSharedEntry(c)]);
-                    setCandidates((l) => l.filter((x) => x !== c));
-                  }}
+                  onClick={() => setList((l) => [...l, toSharedEntry(c)])}
                 >
                   ＋ 追加
                 </button>

@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
-import type { Concept, Settings, SharedContext } from "../types";
-import { pullConcept } from "../lib/pipeline";
+import { useEffect, useState, type ReactNode } from "react";
+import type { SharedContext } from "../types";
+import type { GachaControl, Pull } from "../hooks";
 import type { ShortSpec } from "../lib/prompts";
 import { parseLines } from "../lib/text";
 import { parseForbidden } from "../lib/prompts";
@@ -10,22 +10,7 @@ export function cleanKeywords(list: string[]): string[] {
   return [...new Set(list.map((k) => k.trim()).filter(Boolean))];
 }
 
-export interface Pull {
-  concept: Concept;
-  keywords: string[];
-  note: string;
-  /** 使ってほしいセリフ */
-  lines: string[];
-  /** 禁止事項(この話で書かないこと。入力のまま) */
-  forbidden?: string;
-  /** 複製元・やり直し前の案 */
-  origin?: boolean;
-}
-
-/**
- * ガチャ画面の状態。画面を切り替えても引いた案やガチャの結果が失われないよう、
- * 状態は呼び出し側が保持する。
- */
+/** ガチャ画面の入力。画面を切り替えても失われないよう、呼び出し側が保持する(引いた案は GachaControl が持つ) */
 export interface GachaState {
   keywords: string[];
   /** 手入力したタイトル(空ならガチャで考える) */
@@ -36,38 +21,29 @@ export interface GachaState {
   forbidden: string;
   draft: string;
   note: string;
-  pulls: Pull[];
-  index: number;
-  busy: boolean;
-  error: string;
-  abort?: AbortController;
 }
 
 export function initialGacha(
   keywords: string[],
   note: string,
-  origin?: Concept,
   more: { title?: string; lines?: string[]; forbidden?: string } = {},
 ): GachaState {
-  const lines = more.lines ?? [];
   return {
     keywords: [...keywords],
     title: more.title ?? "",
-    lines: lines.join("\n"),
+    lines: (more.lines ?? []).join("\n"),
     forbidden: more.forbidden ?? "",
     draft: "",
     note,
-    pulls: origin ? [{ concept: origin, keywords: [...keywords], note, lines, forbidden: more.forbidden, origin: true }] : [],
-    index: 0,
-    busy: false,
-    error: "",
   };
 }
 
 const splitWords = (text: string) => text.split(/[,、，\s]+/);
 
 export function ConceptGacha(props: {
-  settings: Settings;
+  /** 話の id */
+  id: string;
+  control: GachaControl;
   state: GachaState;
   update: (fn: (s: GachaState) => GachaState) => void;
   /** 短編として考える場合の目標文字数 */
@@ -83,38 +59,33 @@ export function ConceptGacha(props: {
   confirmLabel: string;
   onConfirm: (pull: Pull) => void;
 }) {
-  const { state: st, update } = props;
+  const { id, control, state: st, update } = props;
+  const { busy, error, pulls } = control.runs[id] ?? { busy: false, error: "", pulls: [] };
+  const [index, setIndex] = useState(0);
+  const [inputError, setInputError] = useState("");
+  // 新しい案が出たら、それを表示する
+  useEffect(() => setIndex(0), [id, pulls.length]);
 
   const addKeywords = (text: string) =>
     update((s) => ({ ...s, keywords: cleanKeywords([...s.keywords, ...splitWords(text)]), draft: "" }));
 
-  const pull = async () => {
+  const pull = () => {
     const kws = cleanKeywords([...st.keywords, ...splitWords(st.draft)]);
     if (!kws.length && !st.title.trim() && !props.shared?.characters.length) {
-      update((s) => ({ ...s, error: "キーワードかタイトルを入力してください" }));
+      setInputError("キーワードかタイトルを入力してください");
       return;
     }
-    const abort = new AbortController();
-    const note = st.note;
-    const lines = parseLines(st.lines);
-    const forbidden = st.forbidden;
-    update((s) => ({ ...s, keywords: kws, draft: "", error: "", busy: true, abort }));
-    try {
-      const avoid = [...st.pulls.slice(0, 8).map((p) => p.concept.title), ...(props.avoidTitles ?? [])];
-      const concept = await pullConcept(
-        props.settings,
-        { keywords: kws, note, avoidTitles: avoid, short: props.short, title: st.title, shared: props.shared, lines, forbidden: parseForbidden(forbidden), genre: props.genre },
-        abort.signal,
-      );
-      if (!concept.title || !concept.synopsis) throw new Error("うまく生成できませんでした。もう一度引いてください。");
-      update((s) => ({ ...s, busy: false, abort: undefined, pulls: [{ concept, keywords: kws, note, lines, forbidden }, ...s.pulls], index: 0 }));
-    } catch (e) {
-      const message = abort.signal.aborted ? "" : e instanceof Error ? e.message : String(e);
-      update((s) => ({ ...s, busy: false, abort: undefined, error: message }));
-    }
+    setInputError("");
+    update((s) => ({ ...s, keywords: kws, draft: "" }));
+    const avoid = [...pulls.slice(0, 8).map((p) => p.concept.title), ...(props.avoidTitles ?? [])];
+    void control.pull(
+      id,
+      { keywords: kws, note: st.note, avoidTitles: avoid, short: props.short, title: st.title, shared: props.shared, lines: parseLines(st.lines), forbidden: parseForbidden(st.forbidden), genre: props.genre },
+      st.forbidden,
+    );
   };
 
-  const current = st.pulls[st.index];
+  const current = pulls[Math.min(index, pulls.length - 1)];
 
   return (
     <div className="two-col">
@@ -209,19 +180,19 @@ export function ConceptGacha(props: {
           <small className="muted">あらすじ・場面構成・本文のどれにも入れないよう、厳守の決まりとして渡します。この話だけに効きます(次の話には効きません)。</small>
         </label>
         <div className="row">
-          <button className="primary big" disabled={st.busy} onClick={() => void pull()}>
-            {st.busy ? "考え中…" : st.pulls.length ? "🎲 もう一度ガチャを引く" : "🎲 ガチャを引く"}
+          <button className="primary big" disabled={busy} onClick={pull}>
+            {busy ? "考え中…" : pulls.length ? "🎲 もう一度ガチャを引く" : "🎲 ガチャを引く"}
           </button>
-          {st.busy && <button onClick={() => st.abort?.abort()}>中止</button>}
+          {busy && <button onClick={() => control.stop(id)}>中止</button>}
         </div>
-        {st.error && <p className="error">{st.error}</p>}
-        {st.pulls.length > 1 && (
+        {(inputError || error) && <p className="error">{inputError || error}</p>}
+        {pulls.length > 1 && (
           <>
             <h4>これまでの案</h4>
             <ul className="history">
-              {st.pulls.map((p, i) => (
+              {pulls.map((p, i) => (
                 <li key={i}>
-                  <button className={i === st.index ? "active" : ""} onClick={() => update((s) => ({ ...s, index: i }))}>
+                  <button className={i === index ? "active" : ""} onClick={() => setIndex(i)}>
                     {p.origin && "【元の案】"}
                     {p.concept.title}
                   </button>
@@ -234,15 +205,15 @@ export function ConceptGacha(props: {
 
       <section className="card concept">
         {/* ガチャを引いている間は前回の案を消して、新しい結果が出たことが分かるようにする */}
-        {st.busy && (
+        {busy && (
           <div className="gacha-waiting">
             <div className="spinner" aria-hidden="true" />
             <p>新しい案を考えています…</p>
-            <small className="muted">モデルによっては1〜2分かかります。前の案は左の「これまでの案」から見直せます。</small>
+            <small className="muted">モデルによっては1〜2分かかります。PC で考えているので、ブラウザーの画面は閉じてもかまいません。前の案は左の「これまでの案」から見直せます。</small>
           </div>
         )}
-        {!st.busy && !current && <p className="muted">ここにタイトル・あらすじ・登場人物の案が表示されます。気に入るまで何度でもガチャを引けます。</p>}
-        {!st.busy && current && (
+        {!busy && !current && <p className="muted">ここにタイトル・あらすじ・登場人物の案が表示されます。気に入るまで何度でもガチャを引けます。</p>}
+        {!busy && current && (
           <>
             <div className="muted small-text">{current.concept.genre}</div>
             <h2>{current.concept.title}</h2>

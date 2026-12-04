@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { RubyRule, SpeechBracket, Story } from "../types";
 import { SPEECH_BRACKETS } from "../types";
-import { hasLine, lineBracketOk, linePos, parseLines } from "../lib/text";
+import { countChars, hasLine, lineBracketOk, linePos, parseLines } from "../lib/text";
+import { swapStory } from "../lib/previous";
 import { parseForbidden } from "../lib/prompts";
 
 /** 使われているセリフが、入力された順番(上から順)に本文に出てくるかを調べる */
@@ -112,6 +113,28 @@ export function ForbiddenField(props: { scope: keyof typeof FORBIDDEN_NOTE; valu
         {FORBIDDEN_NOTE[scope]}校閲でも、書かれていないかを点検します。
       </small>
     </label>
+  );
+}
+
+/** 作り直す前の話(物語)に戻すための案内 */
+export function PreviousStory(props: { story: Story; running: boolean; mutate: (m: (s: Story) => void) => void }) {
+  const prev = props.story.previous;
+  if (!prev) return null;
+  const chars = countChars(prev.chapters.map((c) => c.body).join(""));
+  return (
+    <div className="notice">
+      <span className="grow">
+        作り直す前の内容があります(「{prev.title || "無題"}」{chars.toLocaleString()}字)。
+      </span>
+      <button
+        className="small"
+        disabled={props.running}
+        title="あらすじ・設定資料・構成・本文を、作り直す前の内容と入れ替えます。もう一度押すと、今の内容に戻ります"
+        onClick={() => props.mutate(swapStory)}
+      >
+        1つ前と入れ替える
+      </button>
+    </div>
   );
 }
 

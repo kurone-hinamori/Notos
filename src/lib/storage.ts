@@ -1,15 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getJson, isWeb } from "./platform";
 import type { Anthology, AnthologyMode, Concept, Doc, EntryKind, Settings, SharedCharacter, SharedEntry, Story, StorySummary } from "../types";
 import { DEFAULT_PLAN, DEFAULT_SETTINGS, emptyBible, withFixedTags } from "../types";
 import { newId } from "./text";
 
-export const listStories = () => invoke<StorySummary[]>("list_stories");
-export const loadStory = (id: string) => invoke<Doc>("load_story", { id });
+// ブラウザーで開いたときは、読むことだけをここで行う。書き込みはすべて PC の Notos に頼む(src/web/client.ts)
+export const listStories = () => (isWeb ? getJson<StorySummary[]>("/api/stories") : invoke<StorySummary[]>("list_stories"));
+export const loadStory = (id: string) => (isWeb ? getJson<Doc>(`/api/story/${id}`) : invoke<Doc>("load_story", { id }));
 export const saveStory = (story: Doc) => invoke<void>("save_story", { story });
 export const deleteStory = (id: string) => invoke<void>("delete_story", { id });
 
 export const saveArt = (story: string, file: string, bytes: Uint8Array) => invoke<void>("save_art", bytes, { headers: { story, file } });
-export const loadArt = async (id: string, file: string) => new Uint8Array(await invoke<ArrayBuffer>("load_art", { id, file }));
+export async function loadArt(id: string, file: string): Promise<Uint8Array> {
+  if (!isWeb) return new Uint8Array(await invoke<ArrayBuffer>("load_art", { id, file }));
+  const res = await fetch(`/api/art/${id}/${file}`);
+  if (!res.ok) throw new Error("画像を読み込めませんでした");
+  return new Uint8Array(await res.arrayBuffer());
+}
 export const deleteArt = (id: string, file: string) => invoke<void>("delete_art", { id, file });
 
 export function createStory(concept: Concept, keywords: string[], author: string, note = "", lines: string[] = []): Story {

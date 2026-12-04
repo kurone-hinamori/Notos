@@ -1,4 +1,4 @@
-import { fetch } from "@tauri-apps/plugin-http";
+import { localFetch as fetch } from "./platform";
 import type { ImageEngine, ImageFiles, Settings } from "../types";
 
 type Url = Pick<Settings, "comfyUrl">;

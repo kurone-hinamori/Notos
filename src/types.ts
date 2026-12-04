@@ -102,6 +102,10 @@ export interface Chapter {
   sceneTitles?: string[];
   /** この章の本文で書かないこと(禁止事項)。1行に1つ、または読点で区切る */
   forbidden?: string;
+  /** この章を書き直す前の本文など(1つ前だけ) */
+  previous?: Pick<Chapter, "body" | "sceneDone" | "digest" | "proofread" | "sceneProofread" | "issues">;
+  /** 場面(0始まり)を書き直す前の本文(1つ前だけ) */
+  previousScenes?: Record<string, { text: string; digest: string; issues: Issue[] }>;
 }
 
 export type StoryStatus = "concept" | "producing" | "done";
@@ -144,6 +148,8 @@ export interface Story {
   art?: ArtSet;
   /** 短編集・連載の話で、この話の本文で書かないこと(禁止事項)。1行に1つ、または読点で区切る */
   forbidden?: string;
+  /** 構成や話を作り直す前の内容(1つ前だけ) */
+  previous?: Pick<Story, "title" | "tagline" | "genre" | "synopsis" | "characters" | "bible" | "chapters" | "status">;
 }
 
 /** 短編集の共通の登場人物。話をまたいで同一人物として扱う。 */
@@ -401,6 +407,9 @@ export interface ImageFiles {
   vae?: string;
 }
 
+/** Web 版の待ち受けに使うポートの既定 */
+export const DEFAULT_WEB_PORT = 8720;
+
 export interface Settings {
   ollamaUrl: string;
   /** 画像生成に使う ComfyUI の URL */
@@ -417,6 +426,11 @@ export interface Settings {
   bodyFontSize: number;
   /** 本文の数字の表記の統一(校閲のときに適用する) */
   numberStyle: "kanji" | "arabic" | "none";
+  /** 外出先のブラウザーから使えるようにする */
+  web?: boolean;
+  webPort?: number;
+  /** Web 版を使える Tailscale のアカウント(空なら、この PC の外からは使えない) */
+  webUser?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

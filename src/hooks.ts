@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Anthology, Doc, Settings, Story } from "./types";
+import type { Anthology, Concept, Doc, Settings, Story } from "./types";
 import { isAnthology } from "./types";
 import { deleteStory, isUndecided, loadStory, saveStory } from "./lib/storage";
 import { pullConcept, runTask, summarizeCastChanges, type Ctx, type Task } from "./lib/pipeline";
+import type { ConceptRequest } from "./lib/prompts";
+import { runAssist, type AssistRun, type AssistTask } from "./lib/assist";
 import { applyConcept, conceptRequestFor, hasOpenIssues, historyTargets, isSeries, recordHistory, sharedContextFor } from "./lib/anthology";
 
 export interface RunState {
@@ -34,6 +36,28 @@ export interface ArtJob {
   stage: string;
   error: string;
 }
+
+/** ガチャで引いた案 */
+export interface Pull {
+  concept: Concept;
+  keywords: string[];
+  note: string;
+  /** 使ってほしいセリフ */
+  lines: string[];
+  /** 禁止事項(この話で書かないこと。入力のまま) */
+  forbidden?: string;
+  /** 複製元・やり直し前の案 */
+  origin?: boolean;
+}
+
+/** 話ごとのガチャの進み具合と、これまでに引いた案(新しい順) */
+export interface GachaRun {
+  busy: boolean;
+  error: string;
+  pulls: Pull[];
+}
+
+const NO_GACHA: GachaRun = { busy: false, error: "", pulls: [] };
 
 const clock = (d: Date) => d.toLocaleTimeString("ja-JP", { hour12: false });
 
@@ -303,5 +327,88 @@ export function useStoryManager(settings: Settings) {
 
   const art = { job: artJob, start: startArt, stop: stopArt, update: updateDoc };
 
-  return { doc, story: isAnthology(doc) ? null : doc, anthology: isAnthology(doc) ? doc : null, run, mutate, open, adopt, close, remove, start, execute, stop, flush, art };
+  // ガチャ。ブラウザーで頼んで画面を閉じても続き、どちらの画面でも結果を見られるよう、話ごとにここで持つ
+  const [gachaRuns, setGachaRuns] = useState<Record<string, GachaRun>>({});
+  const gachaAborts = useRef(new Map<string, AbortController>());
+  const patchGacha = (key: string, f: (g: GachaRun) => Partial<GachaRun>) =>
+    setGachaRuns((all) => {
+      const g = all[key] ?? NO_GACHA;
+      return { ...all, [key]: { ...g, ...f(g) } };
+    });
+
+  /** forbidden は、禁止事項の入力そのまま */
+  const pullGacha = useCallback(async (key: string, req: ConceptRequest, forbidden: string) => {
+    if (gachaAborts.current.has(key)) return;
+    if (artAbort.current) {
+      patchGacha(key, () => ({ error: "画像の作業中はガチャを引けません。画像の作業が終わってから引いてください。" }));
+      return;
+    }
+    const controller = new AbortController();
+    gachaAborts.current.set(key, controller);
+    const mine = () => gachaAborts.current.get(key) === controller;
+    patchGacha(key, () => ({ busy: true, error: "" }));
+    try {
+      const concept = await pullConcept(settingsRef.current, req, controller.signal);
+      if (!concept.title || !concept.synopsis) throw new Error("うまく生成できませんでした。もう一度引いてください。");
+      const pull: Pull = { concept, keywords: req.keywords, note: req.note, lines: req.lines ?? [], forbidden };
+      if (mine()) patchGacha(key, (g) => ({ busy: false, pulls: [pull, ...g.pulls] }));
+    } catch (e) {
+      const error = controller.signal.aborted ? "" : e instanceof Error ? e.message : String(e);
+      if (mine()) patchGacha(key, () => ({ busy: false, error }));
+    } finally {
+      if (mine()) gachaAborts.current.delete(key);
+    }
+  }, []);
+
+  const stopGacha = useCallback((key: string) => gachaAborts.current.get(key)?.abort(), []);
+
+  /** 引いた案を片付けて、pulls から始める(引いている最中のものは取りやめる) */
+  const resetGacha = useCallback((keys: string[], pulls: Pull[]) => {
+    for (const k of keys) {
+      gachaAborts.current.get(k)?.abort();
+      gachaAborts.current.delete(k);
+    }
+    setGachaRuns((all) => {
+      const next = Object.fromEntries(Object.entries(all).filter(([k]) => !keys.includes(k)));
+      if (pulls.length) for (const k of keys) next[k] = { ...NO_GACHA, pulls };
+      return next;
+    });
+  }, []);
+
+  // 連載の名前や登場人物の案など。ガチャと同じく、頼んだ画面を閉じても続くようにここで持つ
+  const [assistRuns, setAssistRuns] = useState<Record<string, AssistRun>>({});
+  const assistAborts = useRef(new Map<string, AbortController>());
+  const startAssist = useCallback(
+    async (key: string, task: AssistTask) => {
+      if (assistAborts.current.has(key)) return;
+      const set = (r: AssistRun) => setAssistRuns((all) => ({ ...all, [key]: r }));
+      const keep = (r: Partial<AssistRun>) => setAssistRuns((all) => ({ ...all, [key]: { ...all[key], busy: false, error: "", ...r } }));
+      if (artAbort.current) return keep({ error: "画像の作業中は使えません。画像の作業が終わってから試してください。" });
+      const controller = new AbortController();
+      assistAborts.current.set(key, controller);
+      keep({ busy: true });
+      try {
+        const r = await runAssist(settingsRef.current, task, controller.signal);
+        if (r.docId && r.apply) await updateDoc(r.docId, (d) => isAnthology(d) && r.apply!(d));
+        set({ busy: false, error: "", ...r.result });
+      } catch (e) {
+        keep({ error: controller.signal.aborted ? "" : e instanceof Error ? e.message : String(e) });
+      } finally {
+        assistAborts.current.delete(key);
+      }
+    },
+    [updateDoc],
+  );
+  const stopAssist = useCallback((key: string) => assistAborts.current.get(key)?.abort(), []);
+  const assist = { runs: assistRuns, start: startAssist, stop: stopAssist };
+
+  const gacha = { runs: gachaRuns, pull: pullGacha, stop: stopGacha, reset: resetGacha };
+
+  /** 画面への反映を待たない、最新の内容 */
+  const current = useCallback(() => ref.current, []);
+
+  return { doc, story: isAnthology(doc) ? null : doc, anthology: isAnthology(doc) ? doc : null, run, current, mutate, open, adopt, close, remove, start, execute, stop, flush, art, gacha, assist };
 }
+
+export type StoryManager = ReturnType<typeof useStoryManager>;
+export type GachaControl = StoryManager["gacha"];
