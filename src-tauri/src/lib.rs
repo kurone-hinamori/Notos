@@ -3,6 +3,8 @@ use std::{fs, path::PathBuf};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
+mod web;
+
 fn stories_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -234,9 +236,11 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_window_state::Builder::default().build());
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None));
 
     builder
+        .manage(web::WebState::default())
         .invoke_handler(tauri::generate_handler![
             list_stories,
             load_story,
@@ -246,7 +250,10 @@ pub fn run() {
             load_art,
             delete_art,
             load_settings,
-            save_settings
+            save_settings,
+            web::web_start,
+            web::web_stop,
+            web::web_send
         ])
         .run(tauri::generate_context!())
         .expect("error while running Notos");

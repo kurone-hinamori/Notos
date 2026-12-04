@@ -9,12 +9,13 @@ import { countChars, storyChars } from "../lib/text";
 import { ConceptGacha, cleanKeywords, initialGacha, type GachaState } from "./ConceptGacha";
 import type { Mutate } from "./StoryDetail";
 import { ArtTab, type ArtControl } from "./tabs/ArtTab";
+import { isWeb } from "../lib/platform";
 import { OverviewTab } from "./tabs/OverviewTab";
 import { ProductionTab } from "./tabs/ProductionTab";
 import { SceneBodyTab } from "./tabs/SceneBodyTab";
 import { BibleTab } from "./tabs/BibleTab";
 import { ExportTab } from "./tabs/ExportTab";
-import { BracketSelect, Field, RubyRulesEditor, Section, SectionMenu } from "./ui";
+import { BracketSelect, Field, PreviousStory, RubyRulesEditor, Section, SectionMenu } from "./ui";
 import { buildRubyRules } from "../lib/notation";
 import { CastEditor } from "./CastEditor";
 import {
@@ -65,9 +66,9 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number][0];
 
-/** 短編集とカクヨム連載で表示するタブと名前 */
+/** 短編集とカクヨム連載で表示するタブと名前(画像の作業は PC のアプリだけで行う) */
 const tabsFor = (serial: boolean) =>
-  TABS.filter(([id]) => serial || id !== "kakuyomu").map(([id, label]) => [id, serial && id === "info" ? "連載の情報" : label] as const);
+  TABS.filter(([id]) => (serial || id !== "kakuyomu") && (!isWeb || id !== "art")).map(([id, label]) => [id, serial && id === "info" ? "連載の情報" : label] as const);
 
 const REBUILD_CONCEPT_QUESTION =
   "あらすじも作り直しますか?\n\n" +
@@ -148,7 +149,7 @@ export function AnthologyDetail(props: {
   const redoEpisode = (i: number) => {
     const e = a.episodes[i];
     const hasWork = e.bible.generated || e.chapters.length > 0;
-    if (hasWork && !window.confirm(`第${i + 1}話の設定資料と本文を破棄して、ガチャからやり直します。よろしいですか?`)) return;
+    if (hasWork && !window.confirm(`第${i + 1}話の設定資料と本文を作り直すために、ガチャからやり直します。今の内容は「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。よろしいですか?`)) return;
     setGachas((g) => ({
       ...g,
       [e.id]: initialGacha(e.keywords, e.note ?? "", conceptOf(e), { title: e.plannedTitle, lines: e.lines, forbidden: e.forbidden }),
@@ -165,7 +166,7 @@ export function AnthologyDetail(props: {
    */
   const rebuildFrom = (i: number) => {
     const count = a.episodes.length - i;
-    if (!window.confirm(`第${i + 1}話から最後まで(${count}話)の設定資料・構成・本文を破棄して、順に作り直します。よろしいですか?`)) return;
+    if (!window.confirm(`第${i + 1}話から最後まで(${count}話)の設定資料・構成・本文を、順に作り直します。今の内容は話ごとに「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。よろしいですか?`)) return;
     const concept = window.confirm(REBUILD_CONCEPT_QUESTION);
     const ids = a.episodes.slice(i).map((e) => e.id);
     setGachas((g) => Object.fromEntries(Object.entries(g).filter(([id]) => !ids.includes(id))));
@@ -498,8 +499,17 @@ function EpisodePanel(props: {
   const forbiddenDraft = props.gacha.forbidden.trim() ? props.gacha.forbidden : "";
   const prep = JSON.stringify([props.gacha.keywords, props.gacha.note, props.gacha.title.trim(), parseLines(props.gacha.lines), forbiddenDraft]);
   const saved = JSON.stringify([ep.keywords, ep.note ?? "", ep.plannedTitle ?? "", ep.lines ?? [], ep.forbidden ?? ""]);
+  const seen = useRef("");
   useEffect(() => {
+    const typed = seen.current !== "" && seen.current !== prep;
+    seen.current = prep;
     if (!undecided || prep === saved) return;
+    if (!typed) {
+      // 入力欄はそのままで、話の方が変わった(PC とブラウザーの両方で開いていて、相手が直した)ときは、入力欄を合わせる
+      const [keywords, note, title, lines, forbidden] = JSON.parse(saved) as [string[], string, string, string[], string];
+      props.updateGacha((s) => ({ ...s, keywords, note, title, lines: lines.join("\n"), forbidden }));
+      return;
+    }
     const [keywords, note, title, lines, forbidden] = JSON.parse(prep) as [string[], string, string, string[], string];
     props.mutate((s) => Object.assign(s, { keywords, note, plannedTitle: title, lines, forbidden: forbidden || undefined }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -514,6 +524,7 @@ function EpisodePanel(props: {
             この話を削除
           </button>
         </div>
+        <PreviousStory story={ep} running={props.structureLocked} mutate={props.mutate} />
         <p className="muted small-text">
           約{target.toLocaleString()}字の1話完結の短編として案を考えます。他の話とタイトル・内容が被らないようにします。
           ここに入力したタイトル・キーワード・補足・セリフ・禁止事項・出演者は保存され、ガチャを引かなくても「おまかせ」での生成時に使われます。
@@ -536,11 +547,11 @@ function EpisodePanel(props: {
 
   return (
     <div className="stack grow">
-      <div className="row between">
+      <div className="row between wrap">
         <h3>
           第{n}話「{ep.title}」
         </h3>
-        <div className="row">
+        <div className="row wrap">
           {runningThis && <span className="running">● {run.stage}</span>}
           <button
             className="small"
@@ -573,6 +584,7 @@ function EpisodePanel(props: {
           </button>
         </div>
       </div>
+      <PreviousStory story={ep} running={run.running} mutate={props.mutate} />
       <nav className="tabs">
         {(
           [

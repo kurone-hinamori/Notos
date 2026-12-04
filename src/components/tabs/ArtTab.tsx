@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { writeFile } from "@tauri-apps/plugin-fs";
 import type { ArtBox, ArtImage, ArtItem, ArtKind, ArtSet, CharacterSheet, Doc, Settings } from "../../types";
 import { isAnthology } from "../../types";
 import type { ArtJob } from "../../hooks";
@@ -10,6 +8,7 @@ import { unloadModel } from "../../lib/ollama";
 import { generateArtCaption, generateArtLooks, translateArtText } from "../../lib/pipeline";
 import { artCaptionPrompt, artLooksPrompt, artLookTrimPrompt, artNegativePrompt, artTranslatePrompt } from "../../lib/prompts";
 import { deleteArt, loadArt, saveArt } from "../../lib/storage";
+import { saveFile as saveToFile } from "../../lib/platform";
 import { newId, sameName } from "../../lib/text";
 import { Section, SectionMenu } from "../ui";
 import { ArtLayoutEditor, staleBox } from "./ArtLayout";
@@ -331,10 +330,8 @@ function ArtItemCard(props: {
     setMessage("");
     try {
       const safe = `${doc.title}_${item.title}`.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
-      const path = await save({ defaultPath: `${safe}.jpg`, filters: [{ name: "JPEG", extensions: ["jpg"] }] });
-      if (!path) return;
-      await writeFile(path, await exportArtImage(doc, item, image.file, doc.author || settings.author));
-      setMessage(`保存しました:${path}`);
+      const saved = await saveToFile(`${safe}.jpg`, { name: "JPEG", extensions: ["jpg"] }, () => exportArtImage(doc, item, image.file, doc.author || settings.author));
+      if (saved) setMessage(saved);
     } catch (e) {
       setMessage(`保存に失敗しました:${e instanceof Error ? e.message : String(e)}`);
     }

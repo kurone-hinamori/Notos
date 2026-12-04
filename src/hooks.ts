@@ -303,5 +303,10 @@ export function useStoryManager(settings: Settings) {
 
   const art = { job: artJob, start: startArt, stop: stopArt, update: updateDoc };
 
-  return { doc, story: isAnthology(doc) ? null : doc, anthology: isAnthology(doc) ? doc : null, run, mutate, open, adopt, close, remove, start, execute, stop, flush, art };
+  /** 画面への反映を待たない、最新の内容 */
+  const current = useCallback(() => ref.current, []);
+
+  return { doc, story: isAnthology(doc) ? null : doc, anthology: isAnthology(doc) ? doc : null, run, current, mutate, open, adopt, close, remove, start, execute, stop, flush, art };
 }
+
+export type StoryManager = ReturnType<typeof useStoryManager>;

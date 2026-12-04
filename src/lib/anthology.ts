@@ -3,6 +3,7 @@ import { emptyBible } from "../types";
 import { parseForbidden, type ConceptRequest } from "./prompts";
 import { buildRubyRules, indentParagraphs, withRubies, type AutoRuby } from "./notation";
 import { newId, sameName, splitScenes, tail as tailOf } from "./text";
+import { keepStory } from "./previous";
 
 export const ENTRY_KINDS: EntryKind[] = ["places", "items", "terms"];
 export const ENTRY_LABEL: Record<EntryKind, string> = { places: "場所", items: "品物", terms: "用語" };
@@ -148,6 +149,7 @@ export function applyConcept(e: Story, c: Concept, keywords: string[], note: str
 
 /** 話の設定資料・構成・本文を破棄する。concept が true ならあらすじも未決定に戻す(仕込みは残す)。 */
 export function resetEpisode(e: Story, concept: boolean) {
+  keepStory(e);
   e.bible = emptyBible();
   e.chapters = [];
   e.status = "concept";
@@ -244,6 +246,7 @@ export function duplicateAnthology(a: Anthology, withConcepts: boolean): Antholo
       castIds: (e.castIds ?? []).map((id) => castId.get(id)).filter((id): id is string => !!id),
     };
     resetEpisode(x, !withConcepts);
+    delete x.previous;
     return x;
   });
   return copy;

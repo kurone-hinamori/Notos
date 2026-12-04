@@ -41,6 +41,7 @@ import {
   subtitlesSchema,
 } from "./schemas";
 import { normalizeNumbers } from "./numbers";
+import { keepChapter, keepStory } from "./previous";
 import {
   cleanProse,
   countChars,
@@ -254,6 +255,7 @@ async function stepOutline(ctx: Ctx) {
   const chapters = (raw.chapters ?? []).filter((c) => c.beats?.length);
   if (!chapters.length) throw new Error("章構成を生成できませんでした");
   ctx.update((s) => {
+    keepStory(s);
     s.chapters = chapters.map<Chapter>((c) => ({
       title: c.title.trim(),
       plan: c.plan.trim(),
@@ -579,6 +581,12 @@ async function writeScene(ctx: Ctx, ci: number, si: number) {
     ch.sceneProofread = done;
     ch.proofread = false;
     if (rewrite) {
+      // 書き直す前の場面を「1つ前」として残す
+      (ch.previousScenes ??= {})[si] = {
+        text: splitScenes(ch.body)[si] ?? "",
+        digest: ch.digest,
+        issues: structuredClone(ch.issues.filter((x) => x.scene === si)),
+      };
       ch.body = replaceScene(ch.body, si, scene);
       ch.issues = ch.issues.filter((x) => x.scene !== si);
     } else {
@@ -937,7 +945,23 @@ async function checkBrackets(ctx: Ctx, ci: number, si?: number): Promise<Issue[]
 
 // ---------------------------------------------------------------- 実行
 
+/** 書き直した場面と、その1つ前を入れ替える(もう一度呼ぶと元に戻る) */
+export function swapScene(ch: Chapter, si: number) {
+  const prev = ch.previousScenes?.[si];
+  if (!prev?.text) return;
+  const now = { text: splitScenes(ch.body)[si] ?? "", digest: ch.digest, issues: structuredClone(ch.issues.filter((x) => x.scene === si)) };
+  const done = sceneProofreadOf(ch);
+  done[si] = false;
+  ch.sceneProofread = done;
+  ch.proofread = false;
+  ch.body = replaceScene(ch.body, si, prev.text);
+  ch.digest = prev.digest;
+  ch.issues = [...ch.issues.filter((x) => x.scene !== si), ...structuredClone(prev.issues)];
+  ch.previousScenes![si] = now;
+}
+
 function resetChapter(ch: Chapter) {
+  delete ch.previousScenes;
   ch.body = "";
   ch.sceneDone = 0;
   ch.digest = "";
@@ -974,7 +998,10 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
       await stepOutline(ctx);
       return;
     case "chapter":
-      ctx.update((s) => resetChapter(s.chapters[task.index]));
+      ctx.update((s) => {
+        keepChapter(s.chapters[task.index]);
+        resetChapter(s.chapters[task.index]);
+      });
       await stepChapter(ctx, task.index);
       return;
     case "scene": {

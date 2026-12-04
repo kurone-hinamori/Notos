@@ -1,11 +1,10 @@
 import { useRef, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { writeFile } from "@tauri-apps/plugin-fs";
 import type { Anthology, KakuyomuInfo, Settings } from "../types";
 import { KAKUYOMU_CATCHCOPY_MAX, KAKUYOMU_FIXED_TAGS, KAKUYOMU_POST_MAX, KAKUYOMU_POST_MIN, KAKUYOMU_TAGS_MAX, withFixedTags } from "../types";
 import type { Task } from "../lib/pipeline";
 import { generateKakuyomuInfo } from "../lib/pipeline";
 import { isUndecided } from "../lib/storage";
+import { saveFile } from "../lib/platform";
 import { kakuyomuPostsOf, postsOf } from "../lib/anthology";
 import { countChars } from "../lib/text";
 import { Section } from "./ui";
@@ -192,10 +191,8 @@ export function KakuyomuPosts(props: {
     }
     try {
       const safe = a.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "kakuyomu";
-      const path = await save({ defaultPath: `${safe}_カクヨム投稿用.txt`, filters: [{ name: "テキスト", extensions: ["txt"] }] });
-      if (!path) return;
-      await writeFile(path, new TextEncoder().encode(lines.join("\n\n")));
-      setMessage(`保存しました:${path}`);
+      const saved = await saveFile(`${safe}_カクヨム投稿用.txt`, { name: "テキスト", extensions: ["txt"] }, async () => new TextEncoder().encode(lines.join("\n\n")));
+      if (saved) setMessage(saved);
     } catch (e) {
       setMessage(`保存に失敗しました:${e instanceof Error ? e.message : String(e)}`);
     }

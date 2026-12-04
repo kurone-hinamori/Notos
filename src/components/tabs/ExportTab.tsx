@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { writeFile } from "@tauri-apps/plugin-fs";
 import type { Doc } from "../../types";
 import { bookArtOf, exportArtImage } from "../../lib/art";
 import { buildEpub, type Book } from "../../lib/epub";
+import { saveFile } from "../../lib/platform";
 import { Field, Section } from "../ui";
 
 /** 縦書き EPUB の出力画面(長編・短編集で共用)。 */
@@ -29,15 +28,14 @@ export function ExportTab(props: {
     setBusy(true);
     try {
       const safe = props.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "notos";
-      const path = await save({ defaultPath: `${safe}.epub`, filters: [{ name: "EPUB", extensions: ["epub"] }] });
-      if (!path) return;
       const author = props.author || props.defaultAuthor;
       const items = props.doc.art?.items ?? [];
-      const data = await buildEpub(props.makeBook(author, includeBible), bookArtOf(props.doc.art), (file) =>
-        exportArtImage(props.doc, items.find((i) => i.images.some((x) => x.file === file)), file, author),
+      const saved = await saveFile(`${safe}.epub`, { name: "EPUB", extensions: ["epub"] }, () =>
+        buildEpub(props.makeBook(author, includeBible), bookArtOf(props.doc.art), (file) =>
+          exportArtImage(props.doc, items.find((i) => i.images.some((x) => x.file === file)), file, author),
+        ),
       );
-      await writeFile(path, data);
-      setMessage(`保存しました:${path}`);
+      if (saved) setMessage(saved);
     } catch (e) {
       setMessage(`出力に失敗しました:${e instanceof Error ? e.message : String(e)}`);
     } finally {

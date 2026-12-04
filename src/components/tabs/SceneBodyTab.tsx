@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Issue, Story } from "../../types";
 import type { Task } from "../../lib/pipeline";
-import { sceneProofreadOf } from "../../lib/pipeline";
+import { sceneProofreadOf, swapScene } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
 import { countChars, splitScenes } from "../../lib/text";
 import { IssueList, isOpenIssue, selectInTextarea } from "./IssueList";
@@ -119,10 +119,19 @@ export function SceneBodyTab(props: {
           <button
             disabled={running || !written}
             title={written ? "前後の場面はそのままで、この場面だけを書き直します" : "まだ執筆していない場面です。「制作」タブから執筆を進めてください"}
-            onClick={() => window.confirm(`場面${si + 1}を書き直します。この場面の現在の本文は失われます。`) && props.start({ kind: "scene", index: ci, scene: si })}
+            onClick={() => window.confirm(`場面${si + 1}を書き直します。今の本文は「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。`) && props.start({ kind: "scene", index: ci, scene: si })}
           >
             この場面を再生成
           </button>
+          {ch.previousScenes?.[si]?.text && (
+            <button
+              disabled={running || !written}
+              title="書き直す前の本文と入れ替えます。もう一度押すと、今の本文に戻ります"
+              onClick={() => mutate((s) => swapScene(s.chapters[ci], si))}
+            >
+              1つ前と入れ替える
+            </button>
+          )}
           <button disabled={running || !written} onClick={() => props.start({ kind: "proofread", index: ci, scene: si })}>
             この場面を校閲
           </button>

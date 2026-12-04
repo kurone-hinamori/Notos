@@ -3,6 +3,7 @@ import type { Story } from "../../types";
 import type { Task } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
 import { countChars } from "../../lib/text";
+import { swapChapter } from "../../lib/previous";
 import { IssueList, isOpenIssue as isOpen, selectInTextarea } from "./IssueList";
 import { ForbiddenField } from "../ui";
 
@@ -46,14 +47,19 @@ export function BodyTab(props: { story: Story; mutate: Mutate; start: (t: Task) 
       </aside>
 
       <div className="stack grow">
-        <div className="row">
+        <div className="row wrap">
           <input className="grow" value={ch.title} onChange={(e) => mutate((s) => void (s.chapters[ci].title = e.target.value))} />
           <button
             disabled={running}
-            onClick={() => window.confirm(`第${ci + 1}章を最初から書き直します。現在の本文は失われます。`) && props.start({ kind: "chapter", index: ci })}
+            onClick={() => window.confirm(`第${ci + 1}章を最初から書き直します。今の本文は「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。`) && props.start({ kind: "chapter", index: ci })}
           >
             この章を再生成
           </button>
+          {ch.previous && (
+            <button disabled={running} title="書き直す前の本文と入れ替えます。もう一度押すと、今の本文に戻ります" onClick={() => mutate((s) => swapChapter(s.chapters[ci]))}>
+              1つ前と入れ替える
+            </button>
+          )}
           <button disabled={running || !ch.body} onClick={() => props.start({ kind: "proofread", index: ci })}>
             この章を校閲
           </button>

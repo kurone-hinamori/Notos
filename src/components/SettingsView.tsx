@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { getVersion } from "@tauri-apps/api/app";
 import { check } from "@tauri-apps/plugin-updater";
 import type { ImageEngine, ImageFiles, Settings } from "../types";
 import { ENGINE_LABEL, autoFile, comfyFileLists } from "../lib/comfy";
 import { listModels } from "../lib/ollama";
 import { installUpdate } from "../lib/updater";
+import { isWeb } from "../lib/platform";
+import { WebSettings } from "./WebSettings";
 import { Field } from "./ui";
 import { NUMBER_STYLE_LABEL, type NumberStyle } from "../lib/numbers";
 
@@ -84,11 +85,10 @@ function ImageModelSettings(props: { settings: Settings; onChange: (s: Settings)
   );
 }
 
-export function SettingsView(props: { settings: Settings; generating: boolean; onChange: (s: Settings) => void }) {
-  const { settings, onChange } = props;
+export function SettingsView(props: { settings: Settings; generating: boolean; webStatus: string; version: string; onChange: (s: Settings) => void }) {
+  const { settings, onChange, version } = props;
   const [models, setModels] = useState<string[]>([]);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
-  const [version, setVersion] = useState("");
   const [updateMsg, setUpdateMsg] = useState("");
   const [updating, setUpdating] = useState(false);
 
@@ -107,7 +107,6 @@ export function SettingsView(props: { settings: Settings; generating: boolean; o
 
   useEffect(() => {
     void refresh();
-    getVersion().then(setVersion).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -140,14 +139,14 @@ export function SettingsView(props: { settings: Settings; generating: boolean; o
       <header className="page-head">
         <h2>設定</h2>
       </header>
-      <section className="card">
+      {!isWeb && <section className="card">
         <h3>画像生成(ComfyUI)</h3>
         <Field label="ComfyUI の URL" value={settings.comfyUrl} onChange={(v) => onChange({ ...settings, comfyUrl: v })} />
         <ImageModelSettings settings={settings} onChange={onChange} />
-      </section>
+      </section>}
       <section className="card">
         <h3>ローカルLLM(Ollama)</h3>
-        <Field label="Ollama の URL" value={settings.ollamaUrl} onChange={(v) => onChange({ ...settings, ollamaUrl: v })} />
+        {!isWeb && <Field label="Ollama の URL" value={settings.ollamaUrl} onChange={(v) => onChange({ ...settings, ollamaUrl: v })} />}
         <div className="row">
           <button onClick={() => void refresh()}>接続確認・モデル一覧を更新</button>
           {status && <span className={status.ok ? "muted" : "error"}>{status.text}</span>}
@@ -229,15 +228,16 @@ export function SettingsView(props: { settings: Settings; generating: boolean; o
         <h3>著者</h3>
         <Field label="筆名(EPUB の著者名になります)" value={settings.author} onChange={(v) => onChange({ ...settings, author: v })} />
       </section>
+      {!isWeb && <WebSettings settings={settings} status={props.webStatus} onChange={onChange} />}
       <section className="card">
         <h3>アプリについて</h3>
         <p className="muted">Notos {version && `v${version}`}</p>
-        <div className="row">
+        {!isWeb && <div className="row">
           <button disabled={updating} onClick={() => void checkUpdate()}>
             更新を確認してインストール
           </button>
           <span className="muted">{updateMsg}</span>
-        </div>
+        </div>}
       </section>
     </div>
   );
