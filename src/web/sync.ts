@@ -88,20 +88,29 @@ export function diff(prev: unknown, next: unknown, p: Path = [], out: Op[] = [])
   return out;
 }
 
+const UNSAFE = ["__proto__", "constructor", "prototype"];
+
+/** 受け取った差分の形が正しいか。場所は文字列と番号だけにする(配列などを文字列に変えて、確かめをすり抜けられないように) */
+export function validOps(x: unknown): x is Op[] {
+  const key = (k: unknown) => (typeof k === "string" ? !UNSAFE.includes(k) : Number.isInteger(k) && (k as number) >= 0);
+  return Array.isArray(x) && x.every((o) => isObj(o) && Array.isArray(o.p) && o.p.length > 0 && o.p.every(key) && typeof o.h === "number");
+}
+
 /** 差分を target に当てる(target を書き換える)。変更前の値が違う所は当てずに、その数を返す */
 export function apply(target: object, ops: Op[]): number {
+  if (!validOps(ops)) return 1;
   let skipped = 0;
   for (const op of ops) {
     let at: unknown = target;
-    for (const k of op.p.slice(0, -1)) at = typeof at === "object" && at !== null ? (at as Obj)[k] : undefined;
+    for (const k of op.p.slice(0, -1)) at = typeof at === "object" && at !== null && Object.hasOwn(at, k) ? (at as Obj)[k] : undefined;
     const key = op.p[op.p.length - 1] as string;
-    // 項目の名前で、オブジェクトの仕組みそのものを書き換えられないようにする
-    if (typeof at !== "object" || at === null || op.p.some((k) => k === "__proto__" || k === "constructor" || k === "prototype")) {
+    if (typeof at !== "object" || at === null) {
       skipped++;
       continue;
     }
     const box = at as Obj;
-    const old = Array.isArray(at) ? (box[key] ?? null) : box[key];
+    const own = Object.hasOwn(box, key) ? box[key] : undefined;
+    const old = Array.isArray(at) ? (own ?? null) : own;
     if (hash(old) !== op.h) {
       skipped++;
       continue;

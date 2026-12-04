@@ -5,7 +5,7 @@ import type { StoryManager } from "../hooks";
 import type { Settings } from "../types";
 import { DEFAULT_WEB_PORT } from "../types";
 import { PC_ONLY_SETTINGS, type Call, type Shared, type ToClient, type ToHost } from "./protocol";
-import { apply, diff } from "./sync";
+import { apply, diff, validOps } from "./sync";
 
 /** まとめて送る間隔。生成中の文章は次々に変わるので、少し待ってから差分だけを送る */
 const SEND_MS = 300;
@@ -143,6 +143,7 @@ export class HostCore {
   }
 
   private edit(docId: string | undefined, ops: Extract<ToHost, { t: "edit" }>["ops"]) {
+    if (!validOps(ops)) throw new Error("変更の形が正しくありません");
     const { mgr, settings, setSettings } = this.source();
     const docOps = ops.filter((o) => o.p[0] === "doc" && o.p.length > 1 && o.p[1] !== "id");
     if (docOps.length && docId && mgr.current()?.id === docId) mgr.mutate((doc) => void apply({ doc }, docOps));

@@ -42,6 +42,10 @@ export function WebSettings(props: { settings: Settings; status: string; onChang
             {status === "ok" ? `動いています(この PC では http://localhost:${port} で開けます)` : status ? `始められませんでした:${status}` : "準備中…"}
           </p>
           <label className="field">
+            <span>使う Tailscale のアカウント(Tailscale にログインしたときのメールアドレスなど。このアカウントの端末からだけ使えます)</span>
+            <input value={settings.webUser ?? ""} placeholder="空欄の間は、この PC の外からは使えません" onChange={(e) => onChange({ ...settings, webUser: e.target.value })} />
+          </label>
+          <label className="field">
             <span>ポート(ほかのアプリと重なるときだけ変えてください)</span>
             <input type="number" min={1024} max={65535} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={applyPort} />
           </label>
@@ -57,7 +61,7 @@ export function WebSettings(props: { settings: Settings; status: string; onChang
       <details>
         <summary>外出先からつなぐ準備(Tailscale)</summary>
         <ol className="web-steps">
-          <li>この PC と、使う端末(iPad など)に Tailscale を入れ、同じアカウントでログインします。</li>
+          <li>この PC と、使う端末(iPad など)に Tailscale を入れ、同じアカウントでログインします。上の欄に、そのアカウントを入れます。</li>
           <li>
             この PC で、次のコマンドを1回だけ実行します。
             <pre>tailscale serve --bg {port}</pre>
@@ -66,7 +70,7 @@ export function WebSettings(props: { settings: Settings; status: string; onChang
           <li>表示された「https://(PCの名前).(…).ts.net」を、端末のブラウザーで開きます。ホーム画面に追加すると、アプリのように使えます。</li>
         </ol>
         <p className="muted small-text">
-          Tailscale にログインした自分の端末からだけ使えます。インターネットに公開する「Funnel」を通した接続は、Notos が断ります。外出先から使うには、PC で Notos を開いたままにしてください(最小化してもかまいません)。
+          上の欄に入れたアカウントの端末からだけ使えます。インターネットに公開する「Funnel」を通した接続は、Notos が断ります。外出先から使うには、PC で Notos を開いたままにしてください(最小化してもかまいません)。
         </p>
       </details>
     </Section>

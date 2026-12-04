@@ -136,22 +136,29 @@ fn host_name(value: &str) -> &str {
 
 /// 自分の端末からの正しいアクセスだけを通す。
 /// - ほかのサイトが、ブラウザーを経由してこの PC の Notos を操作することを防ぐ(Host と Origin を確かめる)
-/// - Tailscale を通るときは、ログインした利用者のものだけにする(Funnel で公開された場合は、この情報が付かない)
-fn allowed(headers: &HeaderMap) -> Result<(), &'static str> {
+/// - Tailscale を通るときは、設定したアカウントだけにする(PC をほかの人と共有していても、その人は使えない。
+///   Funnel で公開された場合は、アカウントの情報が付かない)
+fn allowed(headers: &HeaderMap, user: &str) -> Result<(), String> {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    let host = text("host").ok_or("no host")?;
+    let host = text("host").ok_or("接続先の名前がありません")?;
     let name = host_name(host).to_ascii_lowercase();
     let local = matches!(name.as_str(), "127.0.0.1" | "localhost" | "::1");
     if !local && !name.ends_with(".ts.net") {
-        return Err("この名前では接続できません");
+        return Err("この名前では接続できません".into());
     }
     let tailscale = !local || headers.keys().any(|k| k.as_str().starts_with("tailscale-")) || headers.contains_key("x-forwarded-for");
-    if tailscale && (headers.contains_key("tailscale-funnel-request") || text("tailscale-user-login").unwrap_or("").is_empty()) {
-        return Err("Tailscale にログインした端末からだけ使えます");
+    if tailscale {
+        let login = text("tailscale-user-login").unwrap_or("").trim();
+        if headers.contains_key("tailscale-funnel-request") || login.is_empty() {
+            return Err("Tailscale にログインした端末からだけ使えます".into());
+        }
+        if !login.eq_ignore_ascii_case(user.trim()) {
+            return Err(format!("このアカウント({login})は使えません。PC の Notos の「設定」→「外出先から使う(Web版)」で、使う Tailscale のアカウントを確認してください"));
+        }
     }
     if let Some(origin) = text("origin") {
         if origin.split("://").nth(1) != Some(host) {
-            return Err("ほかのサイトからは使えません");
+            return Err("ほかのサイトからは使えません".into());
         }
     }
     Ok(())
@@ -161,7 +168,9 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Response {
     if !s.on.load(Ordering::SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    match allowed(req.headers()) {
+    // 設定を読めないときは、外からの接続をすべて断る
+    let settings = crate::load_settings(s.app.clone()).unwrap_or_default();
+    match allowed(req.headers(), settings["webUser"].as_str().unwrap_or("")) {
         Ok(()) => {
             let mut res = next.run(req).await;
             let h = res.headers_mut();
@@ -221,12 +230,15 @@ async fn asset(State(s): State<Shared>, method: Method, uri: Uri) -> Response {
     }
 }
 
-/// 設定してある Ollama にだけ、この PC からつなぐ(ほかの場所へは中継しない)
-fn proxy_target(app: &AppHandle, headers: &HeaderMap) -> Result<reqwest::Url, String> {
+/// 設定してある Ollama の、画面で使う機能にだけつなぐ(モデルの追加や削除、ほかの場所への中継はしない)
+fn proxy_target(app: &AppHandle, headers: &HeaderMap, method: &Method) -> Result<reqwest::Url, String> {
     let raw = headers.get("x-notos-url").and_then(|v| v.to_str().ok()).ok_or("missing url")?;
     let url = reqwest::Url::parse(raw).map_err(|e| e.to_string())?;
     if !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
         return Err("この PC の中のものだけを使えます".into());
+    }
+    if !proxy_allowed(method, &url) {
+        return Err("使えない機能です".into());
     }
     let settings = crate::load_settings(app.clone())?;
     let ollama = settings["ollamaUrl"].as_str().unwrap_or("http://127.0.0.1:11434");
@@ -236,8 +248,12 @@ fn proxy_target(app: &AppHandle, headers: &HeaderMap) -> Result<reqwest::Url, St
     Err("設定していない接続先です".into())
 }
 
+fn proxy_allowed(method: &Method, url: &reqwest::Url) -> bool {
+    matches!((method.as_str(), url.path()), ("GET", "/api/tags") | ("POST", "/api/chat")) && url.query().is_none()
+}
+
 async fn proxy(State(s): State<Shared>, method: Method, headers: HeaderMap, body: Bytes) -> Response {
-    let url = match proxy_target(&s.app, &headers) {
+    let url = match proxy_target(&s.app, &headers, &method) {
         Ok(u) => u,
         Err(e) => return (StatusCode::FORBIDDEN, e).into_response(),
     };
@@ -310,11 +326,25 @@ mod tests {
     use super::*;
 
     fn check(list: &[(&'static str, &str)]) -> bool {
+        check_as(list, "Me@example.com")
+    }
+
+    fn check_as(list: &[(&'static str, &str)], user: &str) -> bool {
         let mut h = HeaderMap::new();
         for (k, v) in list {
             h.insert(*k, v.parse().unwrap());
         }
-        allowed(&h).is_ok()
+        allowed(&h, user).is_ok()
+    }
+
+    #[test]
+    fn proxy_only_for_writing() {
+        let ok = |m: Method, p: &str| proxy_allowed(&m, &reqwest::Url::parse(&format!("http://127.0.0.1:11434{p}")).unwrap());
+        assert!(ok(Method::GET, "/api/tags"));
+        assert!(ok(Method::POST, "/api/chat"));
+        assert!(!ok(Method::DELETE, "/api/delete"));
+        assert!(!ok(Method::POST, "/api/pull"));
+        assert!(!ok(Method::POST, "/api/chat/../delete"));
     }
 
     #[test]
@@ -331,6 +361,10 @@ mod tests {
         let ts = ("host", "pc.tail1234.ts.net");
         assert!(check(&[ts, ("tailscale-user-login", "me@example.com"), ("origin", "https://pc.tail1234.ts.net")]));
         assert!(!check(&[ts]));
+        // 共有などでつながるほかの人と、アカウントを設定していないときは断る
+        assert!(!check(&[ts, ("tailscale-user-login", "other@example.com")]));
+        assert!(!check_as(&[ts, ("tailscale-user-login", "me@example.com")], ""));
+        assert!(check_as(&[("host", "localhost:8720")], ""));
         assert!(!check(&[ts, ("tailscale-user-login", "me@example.com"), ("tailscale-funnel-request", "?1")]));
         assert!(!check(&[("host", "127.0.0.1:8720"), ("x-forwarded-for", "203.0.113.5")]));
     }

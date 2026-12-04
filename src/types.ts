@@ -429,6 +429,8 @@ export interface Settings {
   /** 外出先のブラウザーから使えるようにする */
   web?: boolean;
   webPort?: number;
+  /** Web 版を使える Tailscale のアカウント(空なら、この PC の外からは使えない) */
+  webUser?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

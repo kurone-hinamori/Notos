@@ -36,4 +36,4 @@ export type ToClient =
   | { t: "done"; n: number; error?: string };
 
 /** ブラウザーからは変えられない設定(外から Web 版を止めたり、つなぎ先を変えたりしないため) */
-export const PC_ONLY_SETTINGS = ["web", "webPort", "ollamaUrl", "comfyUrl"];
+export const PC_ONLY_SETTINGS = ["web", "webPort", "webUser", "ollamaUrl", "comfyUrl"];
