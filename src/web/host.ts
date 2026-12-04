@@ -54,7 +54,7 @@ export function useWebHost(opts: { mgr: StoryManager; settings: Settings; setSet
     };
   }, [on, port, ready]);
 
-  useEffect(() => core.current?.changed(), [mgr.doc, mgr.run, mgr.art.job, settings, version]);
+  useEffect(() => core.current?.changed(), [mgr.doc, mgr.run, mgr.art.job, mgr.gacha.runs, settings, version]);
 
   return status;
 }
@@ -98,7 +98,7 @@ export class HostCore {
 
   private state(): Shared {
     const { mgr, settings, version } = this.source();
-    return { version, doc: mgr.current(), settings: this.pendingSettings ?? settings, run: mgr.run, art: mgr.art.job };
+    return { version, doc: mgr.current(), settings: this.pendingSettings ?? settings, run: mgr.run, art: mgr.art.job, gacha: mgr.gacha.runs };
   }
 
   /** 前に送った後の変更を送る */
@@ -175,6 +175,14 @@ export class HostCore {
         return mgr.stop();
       case "stopArt":
         return mgr.art.stop();
+      case "gachaPull":
+        // 終わるまで待たない。結果は状態として送る
+        void mgr.gacha.pull(c.key, c.req, c.forbidden);
+        return;
+      case "gachaStop":
+        return mgr.gacha.stop(c.key);
+      case "gachaReset":
+        return mgr.gacha.reset(c.keys, c.pulls);
     }
   }
 }

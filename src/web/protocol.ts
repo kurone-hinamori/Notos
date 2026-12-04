@@ -1,4 +1,5 @@
-import type { ArtJob, Job, RunState } from "../hooks";
+import type { ArtJob, GachaRun, Job, Pull, RunState } from "../hooks";
+import type { ConceptRequest } from "../lib/prompts";
 import type { Doc, Settings } from "../types";
 import type { Op } from "./sync";
 
@@ -9,6 +10,7 @@ export interface Shared {
   settings: Settings;
   run: RunState;
   art: ArtJob | null;
+  gacha: Record<string, GachaRun>;
 }
 
 /** ブラウザーから PC に頼めること */
@@ -19,7 +21,10 @@ export type Call =
   | { m: "flush" }
   | { m: "execute"; jobs: Job[] }
   | { m: "stop" }
-  | { m: "stopArt" };
+  | { m: "stopArt" }
+  | { m: "gachaPull"; key: string; req: ConceptRequest; forbidden: string }
+  | { m: "gachaStop"; key: string }
+  | { m: "gachaReset"; keys: string[]; pulls: Pull[] };
 
 export type ToHost =
   | { t: "hello" }

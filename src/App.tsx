@@ -252,6 +252,7 @@ function Workspace(props: { mgr: StoryManager; settings: Settings; setSettings: 
             execute={(jobs) => void mgr.execute(jobs)}
             stop={mgr.stop}
             art={mgr.art}
+            gacha={mgr.gacha}
             onBack={() => void go({ name: view.name === "serial" ? "serials" : "anthologies" })}
             onDuplicate={view.name === "serial" ? () => void duplicateAnthology(mgr.anthology!.id) : undefined}
           />

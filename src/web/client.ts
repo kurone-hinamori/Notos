@@ -262,6 +262,12 @@ export function useRemoteSession() {
     execute,
     start: (task, episode) => execute([{ task, episode }]),
     stop: () => void run(session.call({ m: "stop" })),
+    gacha: {
+      runs: s.gacha,
+      pull: (key, req, forbidden) => run(session.call({ m: "gachaPull", key, req, forbidden })),
+      stop: (key) => void run(session.call({ m: "gachaStop", key })),
+      reset: (keys, pulls) => void run(session.call({ m: "gachaReset", keys, pulls })),
+    },
     art: {
       job: s.art,
       start: async () => setError("画像の生成は、PC の Notos で行ってください。"),

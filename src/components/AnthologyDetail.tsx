@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Anthology, AnthologyMode, CharacterSheet, Concept, Entry, EntryKind, Settings, SharedCharacter, SpeechRule, Story } from "../types";
-import type { Job, RunState } from "../hooks";
+import type { GachaControl, Job, RunState } from "../hooks";
 import type { Task } from "../lib/pipeline";
 import { generateSeriesTitles } from "../lib/pipeline";
 import { createEpisode, isUndecided } from "../lib/storage";
@@ -99,6 +99,7 @@ export function AnthologyDetail(props: {
   execute: (jobs: Job[]) => void;
   stop: () => void;
   art: ArtControl;
+  gacha: GachaControl;
   onBack: () => void;
   /** 複製して作り直す(新しく作れるのはカクヨム連載だけなので、短編集では渡さない) */
   onDuplicate?: () => void;
@@ -107,7 +108,7 @@ export function AnthologyDetail(props: {
   const serial = isKakuyomu(a);
   const [tab, setTab] = useState<TabId>("episodes");
   const [selected, setSelected] = useState(() => Math.max(0, a.episodes.findIndex((e) => e.status !== "done")));
-  // 話ごとのガチャの状態(話を切り替えても、引いた案や引いている最中の結果を失わないようにここで持つ)
+  // 話ごとのガチャの入力(話を切り替えても失わないようにここで持つ。引いた案は PC とブラウザーで共有する)
   const [gachas, setGachas] = useState<Record<string, GachaState>>({});
 
   const mine = run.docId === a.id;
@@ -123,7 +124,7 @@ export function AnthologyDetail(props: {
 
   // ガチャの初期値は、話に保存してある「仕込み」(タイトル・キーワード・補足・セリフ)から作る
   const initialFor = (e: Story | undefined) =>
-    initialGacha(e?.keywords ?? a.keywords, e?.note ?? a.note, undefined, { title: e?.plannedTitle, lines: e?.lines, forbidden: e?.forbidden });
+    initialGacha(e?.keywords ?? a.keywords, e?.note ?? a.note, { title: e?.plannedTitle, lines: e?.lines, forbidden: e?.forbidden });
   const gachaFor = (e: Story) => gachas[e.id] ?? initialFor(e);
   const updateGacha = (id: string) => (fn: (s: GachaState) => GachaState) =>
     setGachas((g) => ({ ...g, [id]: fn(g[id] ?? initialFor(a.episodes.find((e) => e.id === id))) }));
@@ -152,8 +153,9 @@ export function AnthologyDetail(props: {
     if (hasWork && !window.confirm(`第${i + 1}話の設定資料と本文を作り直すために、ガチャからやり直します。今の内容は「1つ前」として残り、後で戻せます(残るのは1つ前だけです)。よろしいですか?`)) return;
     setGachas((g) => ({
       ...g,
-      [e.id]: initialGacha(e.keywords, e.note ?? "", conceptOf(e), { title: e.plannedTitle, lines: e.lines, forbidden: e.forbidden }),
+      [e.id]: initialGacha(e.keywords, e.note ?? "", { title: e.plannedTitle, lines: e.lines, forbidden: e.forbidden }),
     }));
+    props.gacha.reset([e.id], [{ concept: conceptOf(e), keywords: [...e.keywords], note: e.note ?? "", lines: e.lines ?? [], forbidden: e.forbidden, origin: true }]);
     mutate((d) => {
       resetEpisode(d.episodes[i], true);
       clearHistory(d, [e.id]);
@@ -170,6 +172,7 @@ export function AnthologyDetail(props: {
     const concept = window.confirm(REBUILD_CONCEPT_QUESTION);
     const ids = a.episodes.slice(i).map((e) => e.id);
     setGachas((g) => Object.fromEntries(Object.entries(g).filter(([id]) => !ids.includes(id))));
+    props.gacha.reset(ids, []);
     mutate((d) => {
       d.episodes.slice(i).forEach((e) => resetEpisode(e, concept));
       clearHistory(d, ids);
@@ -351,6 +354,7 @@ export function AnthologyDetail(props: {
                 run={run}
                 gacha={gachaFor(ep)}
                 updateGacha={updateGacha(ep.id)}
+                pulls={props.gacha}
                 mutate={mutateEpisode(index)}
                 start={(t) => props.start(t, index)}
                 stop={props.stop}
@@ -420,6 +424,7 @@ function EpisodePanel(props: {
   run: RunState;
   gacha: GachaState;
   updateGacha: (fn: (s: GachaState) => GachaState) => void;
+  pulls: GachaControl;
   mutate: Mutate;
   start: (t: Task) => void;
   stop: () => void;
@@ -530,7 +535,8 @@ function EpisodePanel(props: {
           ここに入力したタイトル・キーワード・補足・セリフ・禁止事項・出演者は保存され、ガチャを引かなくても「おまかせ」での生成時に使われます。
         </p>
         <ConceptGacha
-          settings={props.settings}
+          id={ep.id}
+          control={props.pulls}
           state={props.gacha}
           update={props.updateGacha}
           short={{ chars: target }}
