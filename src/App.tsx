@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import type { Anthology, Settings, Story } from "./types";
+import type { Anthology, Doc, Settings, Story } from "./types";
 import { isAnthology } from "./types";
 import { duplicateAnthology as duplicateAnthologyDoc } from "./lib/anthology";
 
@@ -12,7 +12,9 @@ import { loadSettings, loadSettingsFile, loadStory, persistSettings } from "./li
 import { useStoryManager, type StoryManager } from "./hooks";
 import { isWeb } from "./lib/platform";
 import { useWebHost } from "./web/host";
-import { useRemoteSession } from "./web/client";
+import { useRemoteSession, type Saved } from "./web/client";
+import { idbStore } from "./web/store";
+import { AssistContext } from "./lib/assist";
 import { StoryList } from "./components/StoryList";
 import { StoryDetail } from "./components/StoryDetail";
 import { NewAnthology } from "./components/NewAnthology";
@@ -30,6 +32,12 @@ type View =
   | { name: "serials" }
   | { name: "serial-new" }
   | { name: "serial"; id: string };
+
+/** 作品を開く画面 */
+function viewOf(doc: Doc): View {
+  if (!isAnthology(doc)) return { name: "detail", id: doc.id };
+  return doc.format === "kakuyomu" ? { name: "serial", id: doc.id } : { name: "anthology", id: doc.id };
+}
 
 export default isWeb ? WebApp : DesktopApp;
 
@@ -62,9 +70,13 @@ function DesktopApp() {
   return <Workspace mgr={mgr} settings={settings} setSettings={setSettings} version={version} webStatus={webStatus} banner={<UpdateBanner />} />;
 }
 
-/** 外出先のブラウザー。PC の Notos につながっているときだけ使える */
+/** 外出先のブラウザー。一度開いた作品は、PC とつながっていなくても読める */
 function WebApp() {
-  const s = useRemoteSession();
+  const [store] = useState(() => idbStore<Saved>("notos"));
+  const s = useRemoteSession(store);
+  useEffect(() => {
+    void navigator.serviceWorker?.register("/sw.js").catch(() => undefined);
+  }, []);
   if (!s.mgr || !s.settings) {
     return (
       <div className="gacha-waiting">
@@ -76,7 +88,19 @@ function WebApp() {
   }
   const banner = (
     <>
-      {!s.connected && <div className="banner">PC の Notos と切れています。つなぎ直しています…{s.unsent && "(まだ送っていない変更があります。この画面を閉じないでください)"}</div>}
+      {!s.connected && (
+        <div className="banner offline">
+          <span className="grow">
+            PC とつながっていません(つなぎ直しています)。読むことはできます。
+            {(s.unsent || s.queued > 0) && `入力した内容${s.queued ? `と、頼んだ操作${s.queued}件` : ""}は、つながったら送ります。`}
+          </span>
+          {s.queued > 0 && (
+            <button className="small" onClick={s.cancelQueued}>
+              操作を取りやめる
+            </button>
+          )}
+        </div>
+      )}
       {(s.error || s.conflict) && (
         <div className="banner">
           <span className="grow">{s.error || "同じ所が PC でも変わったため、PC の内容に合わせました。直した所が残っているか確認してください。"}</span>
@@ -92,7 +116,8 @@ function WebApp() {
 
 function Workspace(props: { mgr: StoryManager; settings: Settings; setSettings: (s: Settings) => void; version: string; webStatus: string; banner: ReactNode }) {
   const { mgr, settings, setSettings, version } = props;
-  const [view, setView] = useState<View>({ name: "serials" });
+  // ブラウザーでは、前に読んでいた作品(PC で開いている作品)から始める
+  const [view, setView] = useState<View>(() => (isWeb && mgr.doc ? viewOf(mgr.doc) : { name: "serials" }));
   const [loadError, setLoadError] = useState("");
   // 幅の狭い画面では、左のメニューを必要なときだけ出す
   const [menu, setMenu] = useState(false);
@@ -107,11 +132,7 @@ function Workspace(props: { mgr: StoryManager; settings: Settings; setSettings: 
     if (!("id" in view) || mgr.doc?.id === view.id) return;
     const { doc } = mgr;
     const next: View = doc
-      ? isAnthology(doc)
-        ? doc.format === "kakuyomu"
-          ? { name: "serial", id: doc.id }
-          : { name: "anthology", id: doc.id }
-        : { name: "detail", id: doc.id }
+      ? viewOf(doc)
       : view.name === "serial"
         ? { name: "serials" }
         : view.name === "anthology"
@@ -193,6 +214,7 @@ function Workspace(props: { mgr: StoryManager; settings: Settings; setSettings: 
   );
 
   return (
+    <AssistContext.Provider value={mgr.assist}>
     <div className={`app${menu ? " menu-open" : ""}`}>
       <header className="top-bar">
         <button aria-label="メニュー" aria-expanded={menu} onClick={() => setMenu(!menu)}>
@@ -275,5 +297,6 @@ function Workspace(props: { mgr: StoryManager; settings: Settings; setSettings: 
         )}
       </main>
     </div>
+    </AssistContext.Provider>
   );
 }

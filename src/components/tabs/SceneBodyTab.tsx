@@ -4,6 +4,8 @@ import type { Task } from "../../lib/pipeline";
 import { sceneProofreadOf, swapScene } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
 import { countChars, splitScenes } from "../../lib/text";
+import { keepPlace, readPlace } from "../../lib/place";
+import { isWeb } from "../../lib/platform";
 import { IssueList, isOpenIssue, selectInTextarea } from "./IssueList";
 
 /** 指摘がどの場面のものか。場面ごとに校閲する前の指摘は、引用の場所から決める(見つからなければ -1) */
@@ -21,6 +23,10 @@ export function SceneBodyTab(props: {
   running: boolean;
   /** カクヨム連載:場面(=連載1回分)にサブタイトルを付ける */
   serial?: boolean;
+  /** 隣の話へ移る(ブラウザーで続けて読むため) */
+  onStep?: (d: 1 | -1) => void;
+  prevEpisode?: boolean;
+  nextEpisode?: boolean;
   /** 個人ではない話し手の括弧の決まりがある */
   hasSpeechRules?: boolean;
 }) {
@@ -29,9 +35,12 @@ export function SceneBodyTab(props: {
   const ch = story.chapters[ci];
   const scenes = ch ? splitScenes(ch.body) : [];
   const count = ch ? Math.max(ch.beats.length, scenes.length) : 0;
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() => readPlace(story.id) ?? 0);
+  // ブラウザーでは読むことが中心なので、触っても書き換わらない表示から始める
+  const [reading, setReading] = useState(isWeb);
   const si = Math.min(index, Math.max(0, count - 1));
   const text = scenes[si] ?? "";
+  useEffect(() => keepPlace(story.id, si), [story.id, si]);
   const written = si < scenes.length;
 
   // 入力中の改行などを失わないよう、入力欄は手元の下書きを表示し、本文が外から変わったときだけ合わせる
@@ -41,20 +50,36 @@ export function SceneBodyTab(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, si]);
 
-  // 場面を切り替えたら、ページ全体のスクロールを先頭に戻す
+  // 場面を切り替えたら、ページ全体のスクロールを先頭に戻す(ブラウザーでは、すぐ読めるよう本文の所に合わせる)
+  const top = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    document.querySelector(".main")?.scrollTo({ top: 0 });
+    const list = top.current;
+    if (isWeb && list) list.scrollIntoView({ block: "start" });
+    else document.querySelector(".main")?.scrollTo({ top: 0 });
   }, [si]);
 
   const editor = useRef<HTMLTextAreaElement>(null);
   const [notice, setNotice] = useState("");
   useEffect(() => setNotice(""), [si]);
-  const locate = (q: string) => setNotice(selectInTextarea(editor.current, q));
+  const [seek, setSeek] = useState("");
+  const locate = (q: string) => {
+    // 読む表示のときは、編集する表示に替えてから探す
+    if (reading) {
+      setReading(false);
+      setSeek(q);
+    } else setNotice(selectInTextarea(editor.current, q));
+  };
+  useEffect(() => {
+    if (reading || !seek) return;
+    setNotice(selectInTextarea(editor.current, seek));
+    setSeek("");
+  }, [reading, seek]);
 
   if (!ch) {
     return <p className="muted">まだ本文がありません。「制作」タブから作成を始めてください。</p>;
   }
 
+  const unit = serial ? "回" : "場面";
   const done = sceneProofreadOf(ch);
   const all = ch.issues.map((it, i) => ({ it, i, at: sceneOfIssue(it, scenes) }));
   const openIn = (k: number) => all.filter((x) => x.at === k && isOpenIssue(x.it)).length;
@@ -97,7 +122,7 @@ export function SceneBodyTab(props: {
         ))}
       </aside>
 
-      <div className="stack grow">
+      <div className="stack grow scene-main" ref={top}>
         <div className="row wrap">
           {serial ? (
             <input
@@ -167,6 +192,30 @@ export function SceneBodyTab(props: {
           )}
         </details>
 
+        {isWeb && written && (
+          <div className="row">
+            <button className="small" onClick={() => setReading(!reading)}>
+              {reading ? "✎ 本文を編集する" : "読む表示に戻す"}
+            </button>
+          </div>
+        )}
+        {reading && written ? (
+          <>
+            <article className="reader">
+              {text.split("\n").map((line, i) => (
+                <p key={i}>{line}</p>
+              ))}
+            </article>
+            <div className="row between">
+              <button disabled={si === 0 && !props.prevEpisode} onClick={() => (si > 0 ? setIndex(si - 1) : props.onStep?.(-1))}>
+                ← {si > 0 ? `前の${unit}` : "前の話"}
+              </button>
+              <button className="primary" disabled={si >= scenes.length - 1 && !props.nextEpisode} onClick={() => (si < scenes.length - 1 ? setIndex(si + 1) : props.onStep?.(1))}>
+                {si < scenes.length - 1 ? `次の${unit}` : "次の話"} →
+              </button>
+            </div>
+          </>
+        ) : (
         <textarea
           key={si}
           ref={editor}
@@ -176,8 +225,9 @@ export function SceneBodyTab(props: {
           placeholder="(この場面はまだ執筆していません。「制作」タブから執筆を進めてください)"
           onChange={(e) => edit(e.target.value)}
         />
+        )}
         <small className="muted">
-          {countChars(draft).toLocaleString()}字。手動で編集した内容は自動保存されます(場面の中に空行は入れられません)。
+          {countChars(draft).toLocaleString()}字。{!reading && "手動で編集した内容は自動保存されます(場面の中に空行は入れられません)。"}
         </small>
 
         <IssueList

@@ -11,23 +11,9 @@ export async function getJson<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-/** ブラウザーから Ollama に頼む前に確かめること(だめなら例外にする) */
-let beforeRequest: (method: string) => void = () => undefined;
-export const setBeforeRequest = (f: typeof beforeRequest) => void (beforeRequest = f);
-
-/** この PC の Ollama・ComfyUI とやり取りする。ブラウザーでは、PC の Notos に中継してもらう */
+/** この PC の Ollama・ComfyUI とやり取りする。ブラウザーからはモデルの一覧だけを、PC の Notos に中継してもらう(生成は PC の画面が行う) */
 export const localFetch: typeof fetch = isWeb
-  ? async (input, init) => {
-      const method = init?.method ?? "GET";
-      beforeRequest(method);
-      const type = new Headers(init?.headers).get("Content-Type");
-      return fetch("/api/proxy", {
-        method,
-        body: init?.body,
-        signal: init?.signal,
-        headers: { "x-notos-url": String(input), ...(type ? { "Content-Type": type } : {}) },
-      });
-    }
+  ? async (input, init) => fetch("/api/proxy", { method: init?.method ?? "GET", body: init?.body, signal: init?.signal, headers: { "x-notos-url": String(input) } })
   : (tauriFetch as typeof fetch);
 
 /** ファイルに保存する。保存したら知らせる文を、取りやめたら null を返す */

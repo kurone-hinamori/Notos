@@ -267,6 +267,10 @@ details > summary .small { margin-left: 8px; }
   .notice { flex-wrap: wrap; }
 }
 /* 指で押しやすくする。iPad・iPhone は、16px より小さい入力欄に触れると画面が拡大されてしまう */
+.scene-main { scroll-margin-top: 60px; }
+.reader { font-family: "Yu Mincho", "游明朝", "Hiragino Mincho ProN", serif; font-size: max(17px, var(--body-font-size, 17px)); line-height: 2; max-width: 42em; }
+.reader p { margin: 0; min-height: 1em; overflow-wrap: anywhere; }
+.offline { border-style: dashed; }
 @media (pointer: coarse) {
   /* 本文の欄の中ではなく、画面全体をスクロールして読めるようにする */
   .body-editor { field-sizing: content; min-height: 65vh; }

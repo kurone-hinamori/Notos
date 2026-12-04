@@ -230,7 +230,7 @@ async fn asset(State(s): State<Shared>, method: Method, uri: Uri) -> Response {
     }
 }
 
-/// 設定してある Ollama の、画面で使う機能にだけつなぐ(モデルの追加や削除、ほかの場所への中継はしない)
+/// 設定の画面で、Ollama のモデルの一覧を見るためだけに使う(文章の生成は PC の画面が行う)
 fn proxy_target(app: &AppHandle, headers: &HeaderMap, method: &Method) -> Result<reqwest::Url, String> {
     let raw = headers.get("x-notos-url").and_then(|v| v.to_str().ok()).ok_or("missing url")?;
     let url = reqwest::Url::parse(raw).map_err(|e| e.to_string())?;
@@ -249,7 +249,7 @@ fn proxy_target(app: &AppHandle, headers: &HeaderMap, method: &Method) -> Result
 }
 
 fn proxy_allowed(method: &Method, url: &reqwest::Url) -> bool {
-    matches!((method.as_str(), url.path()), ("GET", "/api/tags") | ("POST", "/api/chat")) && url.query().is_none()
+    method == Method::GET && url.path() == "/api/tags" && url.query().is_none()
 }
 
 async fn proxy(State(s): State<Shared>, method: Method, headers: HeaderMap, body: Bytes) -> Response {
@@ -292,7 +292,7 @@ async fn serve_socket(app: AppHandle, socket: WebSocket) {
             out = rx.recv() => {
                 let Some(text) = out else { break };
                 // 電波が切れた端末に送り続けて止まらないようにする
-                match tokio::time::timeout(Duration::from_secs(30), sink.send(Message::Text(text.into()))).await {
+                match tokio::time::timeout(Duration::from_secs(150), sink.send(Message::Text(text.into()))).await {
                     Ok(Ok(())) => {}
                     _ => break,
                 }
@@ -309,8 +309,8 @@ async fn serve_socket(app: AppHandle, socket: WebSocket) {
                 }
             }
             _ = ping.tick() => {
-                if heard.elapsed() > Duration::from_secs(70) { break }
-                match tokio::time::timeout(Duration::from_secs(30), sink.send(Message::Ping(Bytes::new()))).await {
+                if heard.elapsed() > Duration::from_secs(240) { break }
+                match tokio::time::timeout(Duration::from_secs(60), sink.send(Message::Ping(Bytes::new()))).await {
                     Ok(Ok(())) => {}
                     _ => break,
                 }
@@ -338,10 +338,10 @@ mod tests {
     }
 
     #[test]
-    fn proxy_only_for_writing() {
+    fn proxy_only_for_model_list() {
         let ok = |m: Method, p: &str| proxy_allowed(&m, &reqwest::Url::parse(&format!("http://127.0.0.1:11434{p}")).unwrap());
         assert!(ok(Method::GET, "/api/tags"));
-        assert!(ok(Method::POST, "/api/chat"));
+        assert!(!ok(Method::POST, "/api/chat"));
         assert!(!ok(Method::DELETE, "/api/delete"));
         assert!(!ok(Method::POST, "/api/pull"));
         assert!(!ok(Method::POST, "/api/chat/../delete"));

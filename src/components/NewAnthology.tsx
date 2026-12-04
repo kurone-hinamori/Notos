@@ -116,7 +116,6 @@ export function NewAnthology(props: { settings: Settings; serial?: boolean; onCr
           <CastEditor
             cast={cast}
             onChange={(fn) => setCast(fn)}
-            settings={props.settings}
             context={{ title, keywords: kwList, note, world }}
             onWorld={setWorld}
           />
@@ -128,7 +127,6 @@ export function NewAnthology(props: { settings: Settings; serial?: boolean; onCr
           <SharedEntriesEditor
             shared={shared}
             onChange={(fn) => setShared(fn)}
-            settings={props.settings}
             context={{ title, keywords: kwList, note, world, cast: cast.map((c) => c.name) }}
           />
         </Section>

@@ -4,6 +4,7 @@ import { isAnthology } from "./types";
 import { deleteStory, isUndecided, loadStory, saveStory } from "./lib/storage";
 import { pullConcept, runTask, summarizeCastChanges, type Ctx, type Task } from "./lib/pipeline";
 import type { ConceptRequest } from "./lib/prompts";
+import { runAssist, type AssistRun, type AssistTask } from "./lib/assist";
 import { applyConcept, conceptRequestFor, hasOpenIssues, historyTargets, isSeries, recordHistory, sharedContextFor } from "./lib/anthology";
 
 export interface RunState {
@@ -374,12 +375,39 @@ export function useStoryManager(settings: Settings) {
     });
   }, []);
 
+  // 連載の名前や登場人物の案など。ガチャと同じく、頼んだ画面を閉じても続くようにここで持つ
+  const [assistRuns, setAssistRuns] = useState<Record<string, AssistRun>>({});
+  const assistAborts = useRef(new Map<string, AbortController>());
+  const startAssist = useCallback(
+    async (key: string, task: AssistTask) => {
+      if (assistAborts.current.has(key)) return;
+      const set = (r: AssistRun) => setAssistRuns((all) => ({ ...all, [key]: r }));
+      const keep = (r: Partial<AssistRun>) => setAssistRuns((all) => ({ ...all, [key]: { ...all[key], busy: false, error: "", ...r } }));
+      if (artAbort.current) return keep({ error: "画像の作業中は使えません。画像の作業が終わってから試してください。" });
+      const controller = new AbortController();
+      assistAborts.current.set(key, controller);
+      keep({ busy: true });
+      try {
+        const r = await runAssist(settingsRef.current, task, controller.signal);
+        if (r.docId && r.apply) await updateDoc(r.docId, (d) => isAnthology(d) && r.apply!(d));
+        set({ busy: false, error: "", ...r.result });
+      } catch (e) {
+        keep({ error: controller.signal.aborted ? "" : e instanceof Error ? e.message : String(e) });
+      } finally {
+        assistAborts.current.delete(key);
+      }
+    },
+    [updateDoc],
+  );
+  const stopAssist = useCallback((key: string) => assistAborts.current.get(key)?.abort(), []);
+  const assist = { runs: assistRuns, start: startAssist, stop: stopAssist };
+
   const gacha = { runs: gachaRuns, pull: pullGacha, stop: stopGacha, reset: resetGacha };
 
   /** 画面への反映を待たない、最新の内容 */
   const current = useCallback(() => ref.current, []);
 
-  return { doc, story: isAnthology(doc) ? null : doc, anthology: isAnthology(doc) ? doc : null, run, current, mutate, open, adopt, close, remove, start, execute, stop, flush, art, gacha };
+  return { doc, story: isAnthology(doc) ? null : doc, anthology: isAnthology(doc) ? doc : null, run, current, mutate, open, adopt, close, remove, start, execute, stop, flush, art, gacha, assist };
 }
 
 export type StoryManager = ReturnType<typeof useStoryManager>;

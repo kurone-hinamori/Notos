@@ -5,10 +5,25 @@ import type { StoryManager } from "../hooks";
 import type { Settings } from "../types";
 import { DEFAULT_WEB_PORT } from "../types";
 import { PC_ONLY_SETTINGS, type Call, type Shared, type ToClient, type ToHost } from "./protocol";
-import { apply, diff, validOps } from "./sync";
+import { apply, diff, validOps, type Op } from "./sync";
 
-/** まとめて送る間隔。生成中の文章は次々に変わるので、少し待ってから差分だけを送る */
-const SEND_MS = 300;
+/** まとめて送る間隔。生成中の文章は次々に変わるので、少し待ってから差分だけを送る(外出先の通信量も抑える) */
+const SEND_MS = 1000;
+/** 切れている間の差分を残しておく量(文字数)。これを超えたら、つなぎ直したときに全体を送る */
+const HISTORY = 1_500_000;
+/** これより大きいものは縮めて送る */
+const ZIP_OVER = 8_000;
+/** 送り直しを見分けるために、行った操作の番号を覚えておく数 */
+const REMEMBER = 500;
+
+/** 縮めたものは「z」で始まる文字列にする */
+export async function pack(text: string): Promise<string> {
+  if (text.length < ZIP_OVER) return text;
+  const bytes = new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `z${btoa(bin)}`;
+}
 
 /**
  * Web 版の親。作品を書き換えるのは常にこの画面だけにして、
@@ -54,7 +69,7 @@ export function useWebHost(opts: { mgr: StoryManager; settings: Settings; setSet
     };
   }, [on, port, ready]);
 
-  useEffect(() => core.current?.changed(), [mgr.doc, mgr.run, mgr.art.job, mgr.gacha.runs, settings, version]);
+  useEffect(() => core.current?.changed(), [mgr.doc, mgr.run, mgr.art.job, mgr.gacha.runs, mgr.assist.runs, settings, version]);
 
   return status;
 }
@@ -64,6 +79,10 @@ type Source = () => { mgr: StoryManager; settings: Settings; setSettings: (s: Se
 export class HostCore {
   private clients = new Set<number>();
   private rev = 0;
+  /** この起動を表す番号(起動し直したら、前の差分の続きは送れない) */
+  private session = crypto.randomUUID();
+  private history: { rev: number; ops: Op[]; size: number }[] = [];
+  private done = new Map<string, Promise<string | undefined>>();
   /** ブラウザーに送り終えた状態 */
   private sent: Shared | null = null;
   private timer: number | undefined;
@@ -86,7 +105,7 @@ export class HostCore {
 
   send(client: number | null, m: ToClient) {
     const text = JSON.stringify(m);
-    this.queue = this.queue.then(() => this.post(client, text)).catch(() => undefined);
+    this.queue = this.queue.then(async () => this.post(client, await pack(text))).catch(() => undefined);
   }
 
   changed() {
@@ -98,7 +117,7 @@ export class HostCore {
 
   private state(): Shared {
     const { mgr, settings, version } = this.source();
-    return { version, doc: mgr.current(), settings: this.pendingSettings ?? settings, run: mgr.run, art: mgr.art.job, gacha: mgr.gacha.runs };
+    return { version, doc: mgr.current(), settings: this.pendingSettings ?? settings, run: mgr.run, art: mgr.art.job, gacha: mgr.gacha.runs, assist: mgr.assist.runs };
   }
 
   /** 前に送った後の変更を送る */
@@ -112,6 +131,8 @@ export class HostCore {
     this.sent = next;
     if (!ops.length) return;
     this.rev++;
+    this.history.push({ rev: this.rev, ops, size: JSON.stringify(ops).length });
+    for (let total = this.history.reduce((n, h) => n + h.size, 0); total > HISTORY && this.history.length; ) total -= this.history.shift()!.size;
     for (const c of this.clients) this.send(c, { t: "patch", rev: this.rev, ops });
   }
 
@@ -125,16 +146,22 @@ export class HostCore {
 
   private async handle(client: number, m: ToHost) {
     if (m.t === "hello") {
+      // 中身は量が多いことがあるので、まず届いたことだけを返す
+      this.send(client, { t: "pong" });
       this.flush();
       this.sent ??= this.state();
       this.clients.add(client);
-      this.send(client, { t: "full", rev: this.rev, state: this.sent });
+      const missed = this.history.filter((h) => h.rev > (m.rev ?? -1));
+      const known = m.session === this.session && m.rev !== undefined && m.rev <= this.rev && missed.length === this.rev - m.rev;
+      if (known) this.send(client, { t: "resume", rev: this.rev, ops: missed.map((h) => h.ops) });
+      else this.send(client, { t: "full", session: this.session, rev: this.rev, state: this.sent });
       return;
     }
+    if (m.t === "ping") return this.send(client, { t: "pong" });
     let error: string | undefined;
     try {
       if (m.t === "edit") this.edit(m.docId, m.ops);
-      else await this.call(m.call);
+      else error = await this.once(m.id, m.call);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
@@ -154,6 +181,20 @@ export class HostCore {
       this.pendingSettings = next;
       setSettings(next);
     }
+  }
+
+  /** 送り直しで同じ操作が届いても、1回だけ行って同じ結果を返す */
+  private once(id: string, c: Call): Promise<string | undefined> {
+    let p = this.done.get(id);
+    if (!p) {
+      p = this.call(c).then(
+        () => undefined,
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      );
+      this.done.set(id, p);
+      if (this.done.size > REMEMBER) this.done.delete(this.done.keys().next().value!);
+    }
+    return p;
   }
 
   private async call(c: Call) {
@@ -183,6 +224,11 @@ export class HostCore {
         return mgr.gacha.stop(c.key);
       case "gachaReset":
         return mgr.gacha.reset(c.keys, c.pulls);
+      case "assistStart":
+        void mgr.assist.start(c.key, c.task);
+        return;
+      case "assistStop":
+        return mgr.assist.stop(c.key);
     }
   }
 }

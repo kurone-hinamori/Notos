@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
-import type { CharacterSheet, Settings, SharedCharacter } from "../types";
-import { generateCast } from "../lib/pipeline";
+import { useEffect, useRef, useState } from "react";
+import type { CharacterSheet, SharedCharacter } from "../types";
+import { useAssist } from "../lib/assist";
+import { sameName } from "../lib/text";
 import { toShared } from "../lib/anthology";
 import { BracketSelect, Field } from "./ui";
 
@@ -32,46 +33,34 @@ const blank = (): CharacterSheet => ({
 export function CastEditor(props: {
   cast: SharedCharacter[];
   onChange: (fn: (cast: SharedCharacter[]) => SharedCharacter[]) => void;
-  settings: Settings;
+  /** 作品の id(新しく作っている途中なら、なし) */
+  id?: string;
   /** ガチャで考えるときの手がかり */
   context: { title: string; keywords: string[]; note: string; world: string };
-  /** 世界観が未入力のとき、ガチャで考えた世界観を受け取る */
+  /** 作品の id がなく、世界観が未入力のとき、ガチャで考えた世界観を受け取る */
   onWorld?: (world: string) => void;
   /** 経緯の話の名前(例:第2話「…」) */
   episodeLabel?: (episodeId: string) => string;
 }) {
   const { cast, onChange } = props;
   const [count, setCount] = useState(3);
-  const [candidates, setCandidates] = useState<CharacterSheet[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const abort = useRef<AbortController | null>(null);
+  const { run, start, stop } = useAssist(`${props.id ?? "new"}:cast`);
+  const { busy, error } = run;
+  // 追加した人物は候補から外す
+  const candidates = (run.cast ?? []).filter((c) => !cast.some((x) => sameName(x.name, c.name)));
 
-  const pull = async () => {
-    setBusy(true);
-    setError("");
-    abort.current = new AbortController();
-    try {
-      const r = await generateCast(
-        props.settings,
-        { ...props.context, existing: cast.map((c) => c.name), count },
-        abort.current.signal,
-      );
-      if (!r.characters.length) throw new Error("うまく生成できませんでした。もう一度引いてください。");
-      setCandidates(r.characters);
-      if (!props.context.world.trim() && r.world) props.onWorld?.(r.world);
-    } catch (e) {
-      if (!abort.current?.signal.aborted) setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      abort.current = null;
-    }
-  };
+  const pull = () => start({ kind: "cast", docId: props.id, opts: { ...props.context, existing: cast.map((c) => c.name), count } });
 
-  const adopt = (c: CharacterSheet) => {
-    onChange((list) => [...list, toShared(c)]);
-    setCandidates((l) => l.filter((x) => x !== c));
-  };
+  // まだ作品になっていない(新しい連載の画面の)ときは、考えた世界観を入力欄に入れる
+  const { onWorld } = props;
+  const worldRef = useRef(run.world);
+  useEffect(() => {
+    if (run.world && run.world !== worldRef.current && !props.context.world.trim()) onWorld?.(run.world);
+    worldRef.current = run.world;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run.world]);
+
+  const adopt = (c: CharacterSheet) => onChange((list) => [...list, toShared(c)]);
 
   return (
     <div className="stack">
@@ -139,10 +128,10 @@ export function CastEditor(props: {
           <input type="number" min={1} max={5} value={count} style={{ width: 60 }} onChange={(e) => setCount(Math.min(5, Math.max(1, Number(e.target.value) || 1)))} />
           名を
         </label>
-        <button className="primary" disabled={busy} onClick={() => void pull()}>
+        <button className="primary" disabled={busy} onClick={pull}>
           {busy ? "考え中…" : candidates.length ? "🎲 ガチャを引き直す" : "🎲 ガチャで考える"}
         </button>
-        {busy && <button onClick={() => abort.current?.abort()}>中止</button>}
+        {busy && <button onClick={stop}>中止</button>}
       </div>
       {error && <p className="error">{error}</p>}
       {candidates.length > 0 && (
