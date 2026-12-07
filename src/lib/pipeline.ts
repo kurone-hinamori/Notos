@@ -16,7 +16,10 @@ import {
   bracketCheckPrompt,
   bracketRuleList,
   bracketSpeakers,
+  countTerm,
   entriesPrompt,
+  forbiddenOf,
+  forbiddenTerms,
   insertLinePrompt,
   kakuyomuPrompt,
   subtitlesPrompt,
@@ -558,7 +561,7 @@ async function writeScene(ctx: Ctx, ci: number, si: number) {
     throwIfAborted(ctx);
     ctx.stage(`${label} の指定のセリフを直しています`);
     const raw = await chat(settings, {
-      messages: insertLinePrompt(ctx.get(), scene, [...v.missing, ...v.wrongBracket], lines, v.early),
+      messages: insertLinePrompt(ctx.get(), scene, [...v.missing, ...v.wrongBracket], lines, v.early, ci),
       signal: ctx.signal,
       numPredict: Math.round(scene.length * 2.5) + 512,
       temperature: 0.5,
@@ -566,13 +569,16 @@ async function writeScene(ctx: Ctx, ci: number, si: number) {
     });
     const cand = cleanProse(raw);
     const better = lineViolations(cand, lines, later).total < v.total;
-    if (cand && better && cand.length > scene.length * 0.8 && cand.length < scene.length * 1.6) scene = cand;
+    // 書き直しで禁止事項の語が増えた結果は採用しない
+    if (cand && better && !addsForbidden(ctx.get(), ci, scene, cand) && cand.length > scene.length * 0.8 && cand.length < scene.length * 1.6) scene = cand;
   }
   const left = lineViolations(scene, lines, later);
   if (left.missing.length) ctx.log(`${label}:指定のセリフを入れられませんでした(${left.missing.join(" / ")})`);
   if (left.outOfOrder) ctx.log(`${label}:指定のセリフの順番を直せませんでした`);
   if (left.wrongBracket.length) ctx.log(`${label}:指定と違う括弧で書かれたセリフがあります(${left.wrongBracket.join(" / ")})`);
   if (left.early.length) ctx.log(`${label}:後の場面のセリフを先に使っています(${left.early.join(" / ")})`);
+  const hit = forbiddenTerms(forbiddenOf(ctx.get(), ci)).filter((f) => countTerm(scene, f.term) > 0);
+  if (hit.length) ctx.log(`${label}:禁止事項に当たる言葉が本文にあります(${hit.map((f) => f.term).join(" / ")})。校閲で指摘します`);
 
   ctx.update((s) => {
     const ch = s.chapters[ci];
@@ -696,6 +702,7 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
   const out: string[] = [];
   let changed = 0;
   const required = ctx.get().lines ?? [];
+  const forbidden = forbiddenOf(ctx.get(), ci);
   for (let i = 0; i < chunks.length; i++) {
     throwIfAborted(ctx);
     ctx.stage(`${label}を校閲中 (${i + 1}/${chunks.length})`);
@@ -705,7 +712,7 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
     const protectedLines = required.filter((l) => hasLine(original, l));
     try {
       const raw = await chat(ctx.settings, {
-        messages: proofreadChunkPrompt(ctx.get().bible, original, protectedLines.map(lineQuoted)),
+        messages: proofreadChunkPrompt(ctx.get().bible, original, protectedLines.map(lineQuoted), forbidden),
         signal: ctx.signal,
         temperature: 0.2,
         numPredict: Math.round(original.length * 2.5) + 256,
@@ -716,7 +723,9 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
       const ratio = cand.length / original.length;
       const paraRatio = cand.split("\n").length / original.split("\n").length;
       const linesKept = protectedLines.every((l) => hasLine(cand, l) && lineBracketOk(cand, l) !== false);
-      if (cand && linesKept && ratio > 0.85 && ratio < 1.15 && paraRatio > 0.8 && paraRatio < 1.25) fixed = cand;
+      // 校閲で禁止事項の語を書き込んだ結果は採用しない
+      const noForbidden = !addsForbidden(ctx.get(), ci, original, cand);
+      if (cand && linesKept && noForbidden && ratio > 0.85 && ratio < 1.15 && paraRatio > 0.8 && paraRatio < 1.25) fixed = cand;
     } catch (e) {
       if (ctx.signal.aborted) throw e;
     }
@@ -755,6 +764,7 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
     temperature: 0.1,
   });
   let applied = 0;
+  let rejected = 0;
   ctx.update((s) => {
     const ch = s.chapters[ci];
     // 点検する範囲(章全体、または1場面)の本文。修正は範囲の中だけに適用する
@@ -768,14 +778,35 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
       const fixedBody = body.replace(quote, () => replacement);
       // 指定のセリフを書き換えてしまう修正は自動では適用しない
       const keepsLines = (s.lines ?? []).every((l) => !hasLine(body, l) || hasLine(fixedBody, l));
-      const canApply = occurrences === 1 && replacement !== "" && replacement !== quote && keepsLines;
+      // 禁止事項の語を書き込む修正案は、適用も提案もしない(修正案を空にして指摘だけ残す)
+      const breaks = addedForbidden(s, ci, quote, replacement);
+      const canApply = occurrences === 1 && replacement !== "" && replacement !== quote && keepsLines && !breaks.length;
       if (canApply) {
         body = fixedBody;
         applied++;
       }
-      issues.push({ quote, problem: it.problem.trim(), replacement, applied: canApply });
+      if (breaks.length) {
+        rejected++;
+        issues.push({
+          quote,
+          problem: `${it.problem.trim()}(修正案が禁止事項「${breaks.join("」「")}」に当たるため、修正案を取り消しました)`,
+          replacement: "",
+          applied: false,
+        });
+      } else issues.push({ quote, problem: it.problem.trim(), replacement, applied: canApply });
     }
     setScopeText(s, ci, si, body);
+    // 禁止事項の語が本文に残っていれば、指摘として残す
+    for (const f of forbiddenTerms(forbiddenOf(s, ci))) {
+      const n = countTerm(body, f.term);
+      if (!n || issues.some((x) => !x.applied && x.quote.includes(f.term))) continue;
+      issues.push({
+        quote: f.term,
+        problem: `禁止事項「${f.item}」に当たる「${f.term}」が本文に${n}箇所あります。取り除くか、この${unit}を再生成してください。`,
+        replacement: "",
+        applied: false,
+      });
+    }
     // この範囲で使うと決めたセリフ
     const mine = (ch.lines ?? []).filter((l) => si === undefined || l.scene === si);
     // 使うと決めたセリフが本文に入っていなければ、指摘として残す
@@ -825,7 +856,17 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
     }
   });
   if (applied) ctx.log(`${label}:矛盾・表記の問題 ${applied} 件を自動修正しました`);
+  if (rejected) ctx.log(`${label}:禁止事項に当たる修正案 ${rejected} 件を適用しませんでした`);
 }
+
+/** before を after に書き換えたときに、新たに増える禁止事項の項目 */
+function addedForbidden(story: Story, ci: number, before: string, after: string): string[] {
+  return forbiddenTerms(forbiddenOf(story, ci))
+    .filter((f) => countTerm(after, f.term) > countTerm(before, f.term))
+    .map((f) => f.item);
+}
+
+const addsForbidden = (story: Story, ci: number, before: string, after: string) => addedForbidden(story, ci, before, after).length > 0;
 
 async function stepProofread(ctx: Ctx, ci: number, si?: number) {
   if (!scopeText(ctx.get(), ci, si).trim()) return;

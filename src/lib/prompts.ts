@@ -67,6 +67,33 @@ export function forbiddenOf(story: Story, ci: number): string[] {
   return parseForbidden([story.forbidden, story.chapters[ci]?.forbidden].filter(Boolean).join("\n"));
 }
 
+/** 「唐辛子の使用」「唐辛子を使う」などの、末尾の動作の言い方 */
+const FORBIDDEN_TAIL =
+  /(?:を|の|が|は|に)?(?:使用|使う|使わない|使うこと|使わせる|登場|登場させる|出す|出さない|出てくる|描写|描く|書く|言及|禁止|厳禁|すること|させる|NG|なし|無し)$/;
+
+/**
+ * 禁止事項の項目から、本文にそのまま現れたら違反とみなせる語を取り出す(「唐辛子の使用」→「唐辛子」)。
+ * 誤検知を避けるため、漢字・カタカナ・英数字だけの2字以上の語(「」で囲んだ語はひらがなも可)に限る。
+ * 「主人公が死ぬ」のような文の形の項目は、語で照合できないので対象にしない。
+ */
+export function forbiddenTerms(items: string[]): { item: string; term: string }[] {
+  const out: { item: string; term: string }[] = [];
+  for (const item of items) {
+    const quoted = /^[「『](.+)[」』]/.exec(item);
+    let term = (quoted ? quoted[1] : item).trim();
+    if (!quoted) for (let k = 0; k < 3 && FORBIDDEN_TAIL.test(term); k++) term = term.replace(FORBIDDEN_TAIL, "");
+    const nounLike = /^[\p{Script=Han}\p{Script=Katakana}ー・々A-Za-zＡ-Ｚａ-ｚ0-9０-９]+$/u.test(term);
+    const ok = term.length >= 2 && !/[\s　]/.test(term) && (nounLike || (!!quoted && /^[\p{Script=Hiragana}\p{Script=Han}\p{Script=Katakana}ー]+$/u.test(term)));
+    if (ok && !out.some((x) => x.term === term)) out.push({ item, term });
+  }
+  return out;
+}
+
+/** 本文に、禁止事項の語が何回出てくるか */
+export function countTerm(text: string, term: string): number {
+  return term ? text.split(term).length - 1 : 0;
+}
+
 /** 禁止事項の対象の呼び方(短編集・連載の話は「この話」、長編は「この章」) */
 const forbiddenScope = (story: Story) => (isShort(story) ? "この話" : "この章");
 
@@ -309,7 +336,12 @@ ${s.shared ? `\n${sharedInstructions(s.shared, "bible")}\n` : ""}
 - places:物語の主要な地名・場所を${short ? "1〜4件" : "4〜8件"}。description に位置関係や特徴を。
 - items:物語上重要な品物・道具・能力を${short ? "0〜3件" : "2〜6件"}。
 - terms:固有の用語・組織・種族などを必要なだけ(なければ空配列)。
-- 設定同士が矛盾しないこと。名前の表記は統一すること。`,
+- 設定同士が矛盾しないこと。名前の表記は統一すること。${
+        parseForbidden(s.forbidden).length
+          ? `
+- ${short ? "この話" : "この物語"}では次のことを書かない(禁止事項・厳守):${parseForbidden(s.forbidden).join("、")}。設定資料にも入れない(人物の好物・得意料理・持ち物・店の名物などにもしない)。`
+          : ""
+      }`,
     },
   ];
 }
@@ -680,7 +712,7 @@ ${cast || "(なし)"}
   ];
 }
 
-export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: string[] = []): ChatMessage[] {
+export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: string[] = [], forbidden: string[] = []): ChatMessage[] {
   const names = [
     ...bible.characters.map((c) => `${c.name}${c.reading ? `(${c.reading})` : ""}`),
     ...bible.places.map((c) => c.name),
@@ -706,6 +738,11 @@ export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: str
 - 問題がない箇所は一字も変えない。
 - ｜と《》はルビや傍点の記法なので、消したり書き換えたりしない。${
         keepLines.length ? `\n- 次のセリフは作者が指定したものなので、一字も変えない:${keepLines.join("")}(括弧の種類も変えない)` : ""
+      }${
+        forbidden.length
+          ? `
+- 次のことは作者が書かないと決めた禁止事項なので、修正で新たに書き込まない(言い換えや表記の統一でも、これに当たる言葉に変えない):${forbidden.join("、")}`
+          : ""
       }
 - 修正後の本文のみを出力する。説明や前置きは不要。
 
@@ -773,8 +810,13 @@ ${bracketRules(story)}
 function forbiddenCheck(story: Story, ci: number): string {
   const items = forbiddenOf(story, ci);
   if (!items.length) return "";
+  const scope = forbiddenScope(story);
   return `
-- ${forbiddenScope(story)}では書かないことになっている「${items.join("」「")}」が書かれていないか(書かれていれば問題として挙げる。置き換えで直せない場合は replacement を空文字にする)。`;
+- ${scope}では書かないことになっている「${items.join("」「")}」(作者が決めた禁止事項)が書かれていないか。書かれていれば問題として挙げ、replacement はそれを取り除くか、禁止事項に当たらない別のものに置き換えた文にする(置き換えで直せない場合は空文字にする)。
+
+【禁止事項についての決まり(厳守)】
+- 禁止事項は、設定資料やこれまでの話よりも優先する。設定資料やこれまでの話に禁止事項に当たるものがあっても、${scope}の本文に書かれていないことを問題として挙げない。
+- どの指摘でも、replacement に禁止事項に当たるもの(「${items.join("」「")}」)を書き込まない。描写を足す、具体的にする、設定資料に合わせるといった修正でも、禁止事項に当たる言葉や事柄を新たに入れない。`;
 }
 
 /** 章の中の1場面だけを、それより前の展開と照らして点検する */
@@ -903,6 +945,7 @@ export function insertLinePrompt(
   lines: string[],
   order: string[] = [],
   early: string[] = [],
+  ci = 0,
 ): ChatMessage[] {
   return [
     {
@@ -922,7 +965,7 @@ ${lines.length ? `\n【必ず入れるセリフ】\n${linesText(lines)}\n` : ""}
         order.length > 1 ? `\n- この場面のセリフは、次の順番で登場させる:\n${linesText(order)}` : ""
       }
 - それ以外の部分はなるべく変えない。場面を短くしない。
-
+${forbiddenRules(story, ci)}
 【場面の本文】
 ${scene}
 
