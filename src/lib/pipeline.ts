@@ -25,7 +25,7 @@ import {
   seriesTitlePrompt,
   type ConceptRequest,
 } from "./prompts";
-import { countTerm, overlaps, termSentences, termsOf, type TermSentence } from "./forbidden";
+import { changedTermSentences, decideIssue, dropsMention, overlaps, planJudgement, readVerdicts, termsOf, type IssueDecision, type JudgeTarget, type TermSentence } from "./forbidden";
 import {
   forbiddenJudgeSchema,
   bibleUpdateSchema,
@@ -572,7 +572,7 @@ async function writeScene(ctx: Ctx, ci: number, si: number) {
     const better = lineViolations(cand, lines, later).total < v.total;
     const sized = cand.length > scene.length * 0.8 && cand.length < scene.length * 1.6;
     // 書き直しで禁止事項の行為を新たに書き込んだ結果は採用しない
-    if (cand && better && sized && !(await introducesForbidden(ctx, ci, scene, cand))) scene = cand;
+    if (cand && better && sized && (await rewriteKeepsForbidden(ctx, ci, scene, cand, false))) scene = cand;
   }
   const left = lineViolations(scene, lines, later);
   if (left.missing.length) ctx.log(`${label}:指定のセリフを入れられませんでした(${left.missing.join(" / ")})`);
@@ -725,7 +725,8 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
       const linesKept = protectedLines.every((l) => hasLine(cand, l) && lineBracketOk(cand, l) !== false);
       const sized = ratio > 0.85 && ratio < 1.15 && paraRatio > 0.8 && paraRatio < 1.25;
       // 校閲で禁止事項の行為を新たに書き込んだ結果は採用しない
-      if (cand && linesKept && sized && !(await introducesForbidden(ctx, ci, original, cand))) fixed = cand;
+      // 校閲の書き直しは誤字などを直すだけなので、禁止事項の語を含む文(在庫の確認など)を消した結果も採用しない
+      if (cand && linesKept && sized && (await rewriteKeepsForbidden(ctx, ci, original, cand, true))) fixed = cand;
     } catch (e) {
       if (ctx.signal.aborted) throw e;
     }
@@ -768,6 +769,7 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
   let applied = 0;
   let rejected = 0;
   let dropped = 0;
+  let kept = 0;
   ctx.update((s) => {
     const ch = s.chapters[ci];
     // 点検する範囲(章全体、または1場面)の本文。修正は範囲の中だけに適用する
@@ -776,8 +778,9 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
     for (const [k, it] of (r.issues ?? []).entries()) {
       const quote = it.quote?.trim();
       if (!quote || !it.problem?.trim()) continue;
+      const decision = verdict.decide(k);
       // 禁止事項を理由に、禁じた行為ではない箇所(在庫の確認など)を消す指摘は、正しい本文を消すことになるので出さない
-      if (verdict.mentionOnly.has(k) && /禁止/.test(it.problem)) {
+      if (decision.kind === "mention" && /禁止/.test(it.problem)) {
         dropped++;
         continue;
       }
@@ -787,9 +790,11 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
       // 指定のセリフを書き換えてしまう修正は自動では適用しない
       const keepsLines = (s.lines ?? []).every((l) => !hasLine(body, l) || hasLine(fixedBody, l));
       // 禁じた行為を新たに書き込む修正案は、適用も提案もしない(修正案を空にして指摘だけ残す)
-      const breaks = verdict.breaks.get(k);
-      const unsure = verdict.unsure.has(k);
-      const canApply = occurrences === 1 && replacement !== "" && replacement !== quote && keepsLines && !breaks && !unsure;
+      const breaks = decision.kind === "breaks" ? decision.item : undefined;
+      // 判定できなかった修正案と、禁じた行為ではない言及を消す修正案は、自動では当てない(理由の文言は問わない)
+      const unsure = decision.kind === "unsure";
+      const mention = decision.kind === "mention";
+      const canApply = occurrences === 1 && replacement !== "" && replacement !== quote && keepsLines && !breaks && !unsure && !mention;
       if (canApply) {
         body = fixedBody;
         applied++;
@@ -802,6 +807,9 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
           replacement: "",
           applied: false,
         });
+      } else if (mention) {
+        kept++;
+        issues.push({ quote, problem: `${it.problem.trim()}(禁止事項の行為ではない記述を消す修正なので、自動では直していません)`, replacement, applied: false });
       } else if (unsure) {
         issues.push({ quote, problem: `${it.problem.trim()}(修正案が禁止事項に当たるか判定できなかったため、自動では直していません)`, replacement, applied: false });
       } else issues.push({ quote, problem: it.problem.trim(), replacement, applied: canApply });
@@ -875,47 +883,44 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
   });
   if (applied) ctx.log(`${label}:矛盾・表記の問題 ${applied} 件を自動修正しました`);
   if (rejected) ctx.log(`${label}:禁止事項に当たる修正案 ${rejected} 件を適用しませんでした`);
+  if (kept) ctx.log(`${label}:禁止事項の行為ではない記述を消す修正案 ${kept} 件を、自動では当てませんでした`);
   if (dropped) ctx.log(`${label}:禁止事項に当たらない言及を消す指摘 ${dropped} 件を出しませんでした`);
 }
 
-/** 文が禁止事項の行為に当たるかを、モデルに判定させる。判定できなかった場合は null */
-async function judgeForbidden(
-  ctx: Ctx,
-  ci: number,
-  targets: { before: string; text: string; after: string }[],
-): Promise<({ item: string; reason: string } | undefined)[] | null> {
+/**
+ * 文が禁止事項の行為に当たるかを、モデルに判定させる。
+ * 判定できなかった文(呼び出しの失敗、結果がない・id がずれている・violates がない)は unknown になる。
+ */
+async function judgeForbidden(ctx: Ctx, ci: number, targets: JudgeTarget[]) {
   if (!targets.length) return [];
   try {
-    const r = await chatJson<{ results: { id: number; violates: boolean; item: string; reason: string }[] }>(ctx.settings, {
+    const r = await chatJson<unknown>(ctx.settings, {
       messages: forbiddenJudgePrompt(ctx.get(), ci, targets),
       schema: forbiddenJudgeSchema,
       signal: ctx.signal,
       numPredict: targets.length * 80 + 256,
       temperature: 0.1,
     });
-    const items = forbiddenOf(ctx.get(), ci);
-    return targets.map((_, i) => {
-      const x = (r.results ?? []).find((y) => y.id === i);
-      if (!x?.violates) return undefined;
-      return { item: items.find((t) => t === x.item?.trim()) ?? x.item?.trim() ?? items[0] ?? "", reason: x.reason?.trim() ?? "" };
-    });
+    return readVerdicts(r, targets.length, forbiddenOf(ctx.get(), ci));
   } catch (e) {
     if (ctx.signal.aborted) throw e;
-    return null;
+    return readVerdicts(null, targets.length, []);
   }
 }
 
 /**
- * before を after に書き換えたときに、禁止事項の行為を新たに書き込むか。
- * 手がかりの語が増えたときだけ、増えた文をモデルに判定させる(判定できなければ、書き込むものとして扱う)。
+ * before を after に書き換えた結果を、禁止事項の点で採用してよいか。
+ * 語を含む文のうち新しく入った・書き換わった文を、語の回数にかかわらず判定させ、
+ * 禁じた行為に当たる、または判定できなかった場合は採用しない。keepMentions のときは、語を含む文が消える書き直しも採用しない。
  */
-async function introducesForbidden(ctx: Ctx, ci: number, before: string, after: string): Promise<boolean> {
+async function rewriteKeepsForbidden(ctx: Ctx, ci: number, before: string, after: string, keepMentions: boolean): Promise<boolean> {
   const terms = termsOf(forbiddenOf(ctx.get(), ci)).map((t) => t.term);
-  if (!terms.some((t) => countTerm(after, t) > countTerm(before, t))) return false;
-  const added = termSentences(after, terms).filter((x) => !before.includes(x.text));
-  if (!added.length) return false;
-  const v = await judgeForbidden(ctx, ci, added);
-  return v === null || v.some(Boolean);
+  if (!terms.length) return true;
+  if (keepMentions && dropsMention(before, after, terms)) return false;
+  const changed = changedTermSentences(before, after, terms);
+  if (!changed.length) return true;
+  const v = await judgeForbidden(ctx, ci, changed);
+  return v.every((x) => x.state === "ok");
 }
 
 /** 整合性チェックの指摘と本文について、禁止事項の判定をまとめて行う */
@@ -925,57 +930,23 @@ async function judgeConsistency(
   si: number | undefined,
   raw: { quote: string; problem: string; replacement: string }[],
 ): Promise<{
-  /** 禁じた行為を新たに書き込む修正案(指摘の番号 → 項目) */
-  breaks: Map<number, string>;
-  /** 禁止事項に当たるかを判定できなかった修正案の番号 */
-  unsure: Set<number>;
-  /** 禁じた行為ではない言及を消す指摘の番号 */
-  mentionOnly: Set<number>;
+  /** 指摘の修正案を、禁止事項の点で当ててよいか */
+  decide: (k: number) => IssueDecision;
   /** 禁じた行為に当たると判定された本文の文 */
   violations: (TermSentence & { item: string; reason: string })[];
 }> {
-  const out = { breaks: new Map<number, string>(), unsure: new Set<number>(), mentionOnly: new Set<number>(), violations: [] as (TermSentence & { item: string; reason: string })[] };
   const terms = termsOf(forbiddenOf(ctx.get(), ci)).map((t) => t.term);
-  if (!terms.length) return out;
   const body = scopeText(ctx.get(), ci, si);
-  const sentences = termSentences(body, terms);
-  const count = (text: string) => terms.reduce((n, t) => n + countTerm(text, t), 0);
-  // 修正案で語が増えるもの(禁じた行為を書き込んでいないか)と、語を消すもの(消してよい箇所か)
-  const adds: { k: number; target: { before: string; text: string; after: string } }[] = [];
-  const removes: { k: number; span: { start: number; end: number } }[] = [];
-  raw.forEach((it, k) => {
-    const quote = it.quote?.trim() ?? "";
-    const replacement = it.replacement?.trim() ?? "";
-    const at = quote ? body.indexOf(quote) : -1;
-    if (count(replacement) > count(quote)) {
-      const before = at >= 0 ? body.slice(Math.max(0, at - 120), at) : "";
-      const after = at >= 0 ? body.slice(at + quote.length, at + quote.length + 120) : "";
-      adds.push({ k, target: { before, text: replacement, after } });
-    } else if (at >= 0 && count(quote) > 0 && count(replacement) < count(quote)) {
-      removes.push({ k, span: { start: at, end: at + quote.length } });
-    }
-  });
-  if (!sentences.length && !adds.length) return out;
+  const issues = raw.map((it) => ({ quote: it.quote ?? "", replacement: it.replacement ?? "" }));
+  const plan = planJudgement(body, terms, issues);
+  if (!terms.length || !plan.targets.length) return { decide: () => ({ kind: "free" }), violations: [] };
   ctx.stage(`${scopeLabel(ctx.get(), ci, si)}の禁止事項を点検中`);
-  const v = await judgeForbidden(ctx, ci, [...sentences, ...adds.map((x) => x.target)]);
-  if (v === null) {
-    // 判定できなかった場合は、語を増やす修正案を当てない(本文は変えず、指摘は残す)
-    for (const a of adds) out.unsure.add(a.k);
-    return out;
-  }
-  sentences.forEach((x, i) => {
-    const hit = v[i];
-    if (hit) out.violations.push({ ...x, ...hit });
+  const v = await judgeForbidden(ctx, ci, plan.targets);
+  const violations = plan.sentences.flatMap((x, i) => {
+    const r = v[i];
+    return r?.state === "violates" ? [{ ...x, item: r.item, reason: r.reason }] : [];
   });
-  adds.forEach((a, i) => {
-    const hit = v[sentences.length + i];
-    if (hit) out.breaks.set(a.k, hit.item);
-  });
-  for (const r of removes) {
-    const bad = out.violations.some((x) => overlaps(r.span, { start: x.start, end: x.start + x.text.length }));
-    if (!bad) out.mentionOnly.add(r.k);
-  }
-  return out;
+  return { decide: (k) => decideIssue(body, terms, issues[k], k, plan, v), violations };
 }
 
 async function stepProofread(ctx: Ctx, ci: number, si?: number) {

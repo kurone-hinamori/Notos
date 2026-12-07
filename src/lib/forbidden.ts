@@ -153,3 +153,125 @@ export function termSentences(text: string, terms: string[]): TermSentence[] {
 
 /** 2つの範囲が重なるか */
 export const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
+
+// ---------------------------------------------------------------- 判定結果と、修正案を当てるかどうか
+
+/** 1つの文についての判定。判定できなかったもの(結果がない・id がずれている・violates がない)は unknown */
+export type Verdict = { state: "violates"; item: string; reason: string } | { state: "ok" } | { state: "unknown" };
+
+/** 判定させる文と、その前後の文 */
+export interface JudgeTarget {
+  before: string;
+  text: string;
+  after: string;
+}
+
+/**
+ * モデルの判定結果(results)を、n 個の判定に読み替える。
+ * id が範囲外・重複して食い違う・violates が真偽値でない結果は使わず、その文は unknown にする(当てない側に倒す)。
+ */
+export function readVerdicts(raw: unknown, n: number, items: string[]): Verdict[] {
+  const out: Verdict[] = Array.from({ length: n }, () => ({ state: "unknown" }));
+  const results = (raw as { results?: unknown } | null)?.results;
+  if (!Array.isArray(results)) return out;
+  const seen = new Set<number>();
+  const conflict = new Set<number>();
+  for (const r of results as { id?: unknown; violates?: unknown; item?: unknown; reason?: unknown }[]) {
+    const id = r?.id;
+    if (typeof id !== "number" || !Number.isInteger(id) || id < 0 || id >= n || typeof r.violates !== "boolean") continue;
+    const item = typeof r.item === "string" ? r.item.trim() : "";
+    const v: Verdict = r.violates
+      ? { state: "violates", item: items.find((t) => t === item) ?? (item || items[0] || ""), reason: typeof r.reason === "string" ? r.reason.trim() : "" }
+      : { state: "ok" };
+    if (seen.has(id) && out[id].state !== v.state) conflict.add(id);
+    seen.add(id);
+    out[id] = v;
+  }
+  for (const id of conflict) out[id] = { state: "unknown" };
+  return out;
+}
+
+const countAll = (text: string, terms: string[]) => terms.reduce((n, t) => n + countTerm(text, t), 0);
+
+export interface IssueLike {
+  quote: string;
+  replacement: string;
+}
+
+/** 整合性チェックの指摘について、判定させる文をまとめる */
+export interface JudgePlan {
+  /** 本文の中の、手がかりの語を含む文 */
+  sentences: TermSentence[];
+  /** 判定させる文(sentences の後に、修正案の文が続く) */
+  targets: JudgeTarget[];
+  /** 指摘の番号 → targets の中の修正案の位置 */
+  replacementAt: Map<number, number>;
+}
+
+/**
+ * 判定させる文を選ぶ。本文の中の語を含む文と、語を含む修正案(語の回数が変わらなくても、すべて)。
+ * 「在庫を確かめる文」を「料理に使う文」に置き換える修正案も、ここで判定される。
+ */
+export function planJudgement(body: string, terms: string[], issues: IssueLike[]): JudgePlan {
+  const sentences = termSentences(body, terms);
+  const targets: JudgeTarget[] = sentences.map((x) => ({ before: x.before, text: x.text, after: x.after }));
+  const replacementAt = new Map<number, number>();
+  issues.forEach((it, k) => {
+    const quote = it.quote?.trim() ?? "";
+    const replacement = it.replacement?.trim() ?? "";
+    if (!replacement || countAll(replacement, terms) === 0) return;
+    const at = quote ? body.indexOf(quote) : -1;
+    replacementAt.set(k, targets.length);
+    targets.push({
+      before: at >= 0 ? body.slice(Math.max(0, at - 120), at) : "",
+      text: replacement,
+      after: at >= 0 ? body.slice(at + quote.length, at + quote.length + 120) : "",
+    });
+  });
+  return { sentences, targets, replacementAt };
+}
+
+/**
+ * 指摘の修正案を、禁止事項の点で当ててよいか。
+ * - free: 禁止事項の点では問題ない(当てるかどうかは、ほかの条件で決める)
+ * - breaks: 修正案が禁じた行為を書き込む(当てない。修正案も取り消す)
+ * - mention: 禁じた行為ではない言及(在庫の確認など)から語を消す(当てない)
+ * - unsure: 判定できなかった(当てない)
+ */
+export type IssueDecision = { kind: "free" } | { kind: "breaks"; item: string } | { kind: "mention" } | { kind: "unsure" };
+
+export function decideIssue(body: string, terms: string[], issue: IssueLike, k: number, plan: JudgePlan, verdicts: Verdict[]): IssueDecision {
+  if (!terms.length) return { kind: "free" };
+  const quote = issue.quote?.trim() ?? "";
+  const replacement = issue.replacement?.trim() ?? "";
+  // 修正案に語が残る・入るときは、回数にかかわらず修正案の文を判定した結果に従う
+  const ri = plan.replacementAt.get(k);
+  if (ri !== undefined) {
+    const v = verdicts[ri] ?? { state: "unknown" };
+    if (v.state === "violates") return { kind: "breaks", item: v.item };
+    if (v.state === "unknown") return { kind: "unsure" };
+  }
+  // 語を含む文から語を消す修正は、その文が禁じた行為と判定されたときだけ当てる(理由の文言は問わない)
+  const at = quote ? body.indexOf(quote) : -1;
+  if (at >= 0 && countAll(replacement, terms) < countAll(quote, terms)) {
+    const span = { start: at, end: at + quote.length };
+    const hit = plan.sentences.map((x, i) => ({ x, v: verdicts[i] ?? { state: "unknown" } })).filter(({ x }) => overlaps(span, { start: x.start, end: x.start + x.text.length }));
+    if (hit.some(({ v }) => v.state === "violates")) return { kind: "free" };
+    if (hit.some(({ v }) => v.state === "unknown") || !hit.length) return { kind: "unsure" };
+    return { kind: "mention" };
+  }
+  return { kind: "free" };
+}
+
+/**
+ * 本文を書き直した結果(校閲の書き直し、セリフの手直し)で、判定させる文。
+ * 語を含む文のうち、書き直す前にそのままの形ではなかったもの(新しく入った文、書き換わった文)。
+ */
+export function changedTermSentences(before: string, after: string, terms: string[]): TermSentence[] {
+  return termSentences(after, terms).filter((x) => !before.includes(x.text));
+}
+
+/** 書き直しで、語を含む文が消えたか(言及を消す書き直しは採用しない) */
+export function dropsMention(before: string, after: string, terms: string[]): boolean {
+  return countAll(after, terms) < countAll(before, terms);
+}
