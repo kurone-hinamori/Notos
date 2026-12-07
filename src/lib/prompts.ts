@@ -1,6 +1,7 @@
 import type { ChatMessage } from "./ollama";
 import type { Bible, BookPlan, CharacterSheet, SharedContext, SharedEntryContext, Story } from "../types";
 import { bibleToText, dialogueLines, splitScenes, tail } from "./text";
+import { explainForbidden, parseForbidden } from "./forbidden";
 
 const EDITOR = "あなたは「小説家になろう」「カクヨム」で人気作を数多く手がけてきた、ライトノベル作家兼編集者です。";
 
@@ -53,14 +54,7 @@ const linesText = (lines: string[]) =>
     .map((l) => `- ${l.replace(/^[「『【](.*[「『【].*[」』】])[」』】]$/, "$1")}`)
     .join("\n");
 
-/** 禁止事項の入力(1行に1つ、または読点で区切る)を項目に分ける */
-export function parseForbidden(text: string | undefined): string[] {
-  const items = (text ?? "")
-    .split(/[\n、,，;；]/)
-    .map((t) => t.replace(/^[\s　]*(?:[-・*●■]|\d+[.)．])?[\s　]*/, "").replace(/[。.\s　]+$/, "").trim())
-    .filter(Boolean);
-  return [...new Set(items)];
-}
+export { parseForbidden } from "./forbidden";
 
 /** その章(短編集・連載では話)の本文で書かないこと。話全体の禁止事項と、章の禁止事項を合わせる */
 export function forbiddenOf(story: Story, ci: number): string[] {
@@ -77,8 +71,8 @@ function forbiddenRules(story: Story, ci: number): string {
   const scope = forbiddenScope(story);
   return `
 【${scope}で書かないこと(禁止事項・厳守)】
-${items.map((x) => `- ${x}`).join("\n")}
-- ${scope}の本文では、上のことを一切書かない。登場人物にさせない、起こさない、場面の中心にしない。
+${explainForbidden(items)}
+- ${scope}の本文では、上の禁じた行為・出来事を書かない。登場人物にさせない、起こさない。
 - あらすじ・場面構成・直前の本文の流れに含まれていても書かない。その部分は別の行動や出来事に置き換えて、場面を成り立たせる。
 - 後の${isShort(story) ? "話" : "章"}で起きることとして先取りせず、${scope}では始めない。
 `;
@@ -262,8 +256,8 @@ ${avoidTitles.length ? `- 次の案とは内容もタイトルも被らないこ
           ? `
 
 【${short ? "この話" : "この物語"}で書かないこと(禁止事項・厳守)】
-${req.forbidden.map((x) => `- ${x}`).join("\n")}
-- 上のことは、あらすじ・キャッチコピー・人物の説明のどこにも入れない。${short ? "この話" : "この物語"}の出来事として起こさず、登場人物にさせない。
+${explainForbidden(req.forbidden)}
+- 上の禁じた行為・出来事は、あらすじ・キャッチコピー・人物の説明のどこにも入れない。${short ? "この話" : "この物語"}の出来事として起こさず、登場人物にさせない。
 - キーワードや補足の希望、これまでの話の流れから自然に思いつく展開でも、上に当たるものは避け、別の出来事で話を組み立てる。${serial && serial.index + 1 < serial.total ? "\n- 次の話以降で起きることとして予告・先取りもしない。" : ""}`
           : ""
       }`,
@@ -309,7 +303,13 @@ ${s.shared ? `\n${sharedInstructions(s.shared, "bible")}\n` : ""}
 - places:物語の主要な地名・場所を${short ? "1〜4件" : "4〜8件"}。description に位置関係や特徴を。
 - items:物語上重要な品物・道具・能力を${short ? "0〜3件" : "2〜6件"}。
 - terms:固有の用語・組織・種族などを必要なだけ(なければ空配列)。
-- 設定同士が矛盾しないこと。名前の表記は統一すること。`,
+- 設定同士が矛盾しないこと。名前の表記は統一すること。${
+        parseForbidden(s.forbidden).length
+          ? `
+- ${short ? "この話" : "この物語"}では次のことを書かない(禁止事項・厳守):${parseForbidden(s.forbidden).join("、")}。禁じた行為を前提にした設定にしない(例:禁じた使い方を名物料理の作り方や人物の習慣にしない)。物そのものを設定から消す必要はない。
+${explainForbidden(parseForbidden(s.forbidden))}`
+          : ""
+      }`,
     },
   ];
 }
@@ -347,7 +347,8 @@ ${bibleToText(s.bible)}
 - 最終章の最後の場面で、あらすじの結末にふさわしい形で物語を締めくくる。${
         parseForbidden(s.forbidden).length
           ? `
-- ${isShort(s) ? "この話" : "この物語"}では次のことを書かない(禁止事項・厳守):${parseForbidden(s.forbidden).join("、")}。plan にも beats にも入れず、別の出来事で話を組み立てる。`
+- ${isShort(s) ? "この話" : "この物語"}では次のことを書かない(禁止事項・厳守):${parseForbidden(s.forbidden).join("、")}。plan にも beats にも禁じた行為・出来事を入れず、別の出来事で話を組み立てる。
+${explainForbidden(parseForbidden(s.forbidden))}`
           : ""
       }${
         s.lines?.length
@@ -466,7 +467,7 @@ ${linesText(opts.later)}
 `
     : ""
 }${forbiddenRules(story, ci)}本文のみを出力してください。${
-  forbiddenOf(story, ci).length ? `禁止事項(${forbiddenOf(story, ci).join("、")})は書かないこと。` : ""
+  forbiddenOf(story, ci).length ? `禁止事項(${forbiddenOf(story, ci).join("、")})に当たる行為・出来事は書かないこと。` : ""
 }`;
 
   return [
@@ -680,7 +681,7 @@ ${cast || "(なし)"}
   ];
 }
 
-export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: string[] = []): ChatMessage[] {
+export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: string[] = [], forbidden: string[] = []): ChatMessage[] {
   const names = [
     ...bible.characters.map((c) => `${c.name}${c.reading ? `(${c.reading})` : ""}`),
     ...bible.places.map((c) => c.name),
@@ -706,6 +707,12 @@ export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: str
 - 問題がない箇所は一字も変えない。
 - ｜と《》はルビや傍点の記法なので、消したり書き換えたりしない。${
         keepLines.length ? `\n- 次のセリフは作者が指定したものなので、一字も変えない:${keepLines.join("")}(括弧の種類も変えない)` : ""
+      }${
+        forbidden.length
+          ? `
+- 次は作者が決めた禁止事項(書かない行為・出来事)。修正で、禁じた行為を新たに書き込まない。禁じた行為に当たらない形で触れている箇所は、消したり言い換えたりしない。
+${explainForbidden(forbidden)}`
+          : ""
       }
 - 修正後の本文のみを出力する。説明や前置きは不要。
 
@@ -769,12 +776,42 @@ ${bracketRules(story)}
   ];
 }
 
-/** 校閲で、禁止事項が書かれていないかも点検する */
+/** 校閲で、禁止事項に当たる行為が書かれていないかも点検する */
 function forbiddenCheck(story: Story, ci: number): string {
   const items = forbiddenOf(story, ci);
   if (!items.length) return "";
+  const scope = forbiddenScope(story);
   return `
-- ${forbiddenScope(story)}では書かないことになっている「${items.join("」「")}」が書かれていないか(書かれていれば問題として挙げる。置き換えで直せない場合は replacement を空文字にする)。`;
+- ${scope}で書かないことになっている行為・出来事(下の禁止事項)が書かれていないか。禁じた行為が書かれていれば問題として挙げ、replacement はその行為を取り除くか、禁止事項に当たらない別の行為に置き換えた文にする(置き換えで直せない場合は空文字にする)。物の名前が出てくるだけの箇所は問題にしない。
+
+【禁止事項(作者が決めた、${scope}で書かない行為・出来事。厳守)】
+${explainForbidden(items)}
+- 禁止事項は、設定資料やこれまでの話よりも優先する。設定資料やこれまでの話に禁じた行為があっても、${scope}の本文にそれが書かれていないことを問題として挙げない。
+- どの指摘でも、replacement に禁じた行為を書き込まない。描写を足す、具体的にする、設定資料に合わせるといった修正でも、禁じた行為を新たに入れない。
+- 禁じた行為に当たらない形で触れている箇所(在庫を確かめる、置いてある、名前を口にするなど)は、問題として挙げず、消したり言い換えたりもしない。`;
+}
+
+/** 本文の文が、禁止事項の行為に当たるかを判定する(語が出てくるだけでは違反にしない) */
+export function forbiddenJudgePrompt(story: Story, ci: number, targets: { before: string; text: string; after: string }[]): ChatMessage[] {
+  const items = forbiddenOf(story, ci);
+  return [
+    { role: "system", content: `あなたは小説の校閲者です。本文が作者の決めた禁止事項に反しているかを判定します。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `【禁止事項(${forbiddenScope(story)}で書かない行為・出来事)】
+${explainForbidden(items)}
+
+次の各【判定する文】が、禁止事項の行為・出来事を書いているか判定してください。前後の文は、判定の参考です。
+- 禁じた行為をしている、している最中、した結果として書かれている場合だけ violates を true にする(例:「唐辛子の使用」なら、唐辛子を料理に入れる・刻んで加える・唐辛子入りの料理を作るなど)。
+- 物の名前が出てくるだけ、在庫を確かめる、置いてある、使わないと決める、使わなかったと書くなど、禁じた行為に当たらない場合は false にする。
+- item には当たる禁止事項の項目をそのまま、当たらない場合は空文字を入れる。reason には理由を20字程度で。
+- results には、すべての id について1つずつ入れる。
+
+${targets
+  .map((t, i) => `■id ${i}\n${t.before.trim() ? `(前の文)${t.before.trim()}\n` : ""}【判定する文】${t.text.trim()}${t.after.trim() ? `\n(後の文)${t.after.trim()}` : ""}`)
+  .join("\n\n")}`,
+    },
+  ];
 }
 
 /** 章の中の1場面だけを、それより前の展開と照らして点検する */
@@ -903,6 +940,7 @@ export function insertLinePrompt(
   lines: string[],
   order: string[] = [],
   early: string[] = [],
+  ci = 0,
 ): ChatMessage[] {
   return [
     {
@@ -922,7 +960,7 @@ ${lines.length ? `\n【必ず入れるセリフ】\n${linesText(lines)}\n` : ""}
         order.length > 1 ? `\n- この場面のセリフは、次の順番で登場させる:\n${linesText(order)}` : ""
       }
 - それ以外の部分はなるべく変えない。場面を短くしない。
-
+${forbiddenRules(story, ci)}
 【場面の本文】
 ${scene}
 
