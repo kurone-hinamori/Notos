@@ -16,17 +16,18 @@ import {
   bracketCheckPrompt,
   bracketRuleList,
   bracketSpeakers,
-  countTerm,
   entriesPrompt,
+  forbiddenJudgePrompt,
   forbiddenOf,
-  forbiddenTerms,
   insertLinePrompt,
   kakuyomuPrompt,
   subtitlesPrompt,
   seriesTitlePrompt,
   type ConceptRequest,
 } from "./prompts";
+import { countTerm, overlaps, termSentences, termsOf, type TermSentence } from "./forbidden";
 import {
+  forbiddenJudgeSchema,
   bibleUpdateSchema,
   artCaptionSchema,
   artTranslateSchema,
@@ -569,16 +570,15 @@ async function writeScene(ctx: Ctx, ci: number, si: number) {
     });
     const cand = cleanProse(raw);
     const better = lineViolations(cand, lines, later).total < v.total;
-    // 書き直しで禁止事項の語が増えた結果は採用しない
-    if (cand && better && !addsForbidden(ctx.get(), ci, scene, cand) && cand.length > scene.length * 0.8 && cand.length < scene.length * 1.6) scene = cand;
+    const sized = cand.length > scene.length * 0.8 && cand.length < scene.length * 1.6;
+    // 書き直しで禁止事項の行為を新たに書き込んだ結果は採用しない
+    if (cand && better && sized && !(await introducesForbidden(ctx, ci, scene, cand))) scene = cand;
   }
   const left = lineViolations(scene, lines, later);
   if (left.missing.length) ctx.log(`${label}:指定のセリフを入れられませんでした(${left.missing.join(" / ")})`);
   if (left.outOfOrder) ctx.log(`${label}:指定のセリフの順番を直せませんでした`);
   if (left.wrongBracket.length) ctx.log(`${label}:指定と違う括弧で書かれたセリフがあります(${left.wrongBracket.join(" / ")})`);
   if (left.early.length) ctx.log(`${label}:後の場面のセリフを先に使っています(${left.early.join(" / ")})`);
-  const hit = forbiddenTerms(forbiddenOf(ctx.get(), ci)).filter((f) => countTerm(scene, f.term) > 0);
-  if (hit.length) ctx.log(`${label}:禁止事項に当たる言葉が本文にあります(${hit.map((f) => f.term).join(" / ")})。校閲で指摘します`);
 
   ctx.update((s) => {
     const ch = s.chapters[ci];
@@ -723,9 +723,9 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
       const ratio = cand.length / original.length;
       const paraRatio = cand.split("\n").length / original.split("\n").length;
       const linesKept = protectedLines.every((l) => hasLine(cand, l) && lineBracketOk(cand, l) !== false);
-      // 校閲で禁止事項の語を書き込んだ結果は採用しない
-      const noForbidden = !addsForbidden(ctx.get(), ci, original, cand);
-      if (cand && linesKept && noForbidden && ratio > 0.85 && ratio < 1.15 && paraRatio > 0.8 && paraRatio < 1.25) fixed = cand;
+      const sized = ratio > 0.85 && ratio < 1.15 && paraRatio > 0.8 && paraRatio < 1.25;
+      // 校閲で禁止事項の行為を新たに書き込んだ結果は採用しない
+      if (cand && linesKept && sized && !(await introducesForbidden(ctx, ci, original, cand))) fixed = cand;
     } catch (e) {
       if (ctx.signal.aborted) throw e;
     }
@@ -763,46 +763,64 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
     numPredict: 3000,
     temperature: 0.1,
   });
+  // 禁止事項の照合:語は判定する箇所を選ぶ手がかりにだけ使い、行為に当たるかはモデルに判定させる
+  const verdict = await judgeConsistency(ctx, ci, si, r.issues ?? []);
   let applied = 0;
   let rejected = 0;
+  let dropped = 0;
   ctx.update((s) => {
     const ch = s.chapters[ci];
     // 点検する範囲(章全体、または1場面)の本文。修正は範囲の中だけに適用する
     let body = scopeText(s, ci, si);
     const issues: Issue[] = [];
-    for (const it of r.issues ?? []) {
+    for (const [k, it] of (r.issues ?? []).entries()) {
       const quote = it.quote?.trim();
       if (!quote || !it.problem?.trim()) continue;
+      // 禁止事項を理由に、禁じた行為ではない箇所(在庫の確認など)を消す指摘は、正しい本文を消すことになるので出さない
+      if (verdict.mentionOnly.has(k) && /禁止/.test(it.problem)) {
+        dropped++;
+        continue;
+      }
       const replacement = it.replacement?.trim() ?? "";
       const occurrences = body.split(quote).length - 1;
       const fixedBody = body.replace(quote, () => replacement);
       // 指定のセリフを書き換えてしまう修正は自動では適用しない
       const keepsLines = (s.lines ?? []).every((l) => !hasLine(body, l) || hasLine(fixedBody, l));
-      // 禁止事項の語を書き込む修正案は、適用も提案もしない(修正案を空にして指摘だけ残す)
-      const breaks = addedForbidden(s, ci, quote, replacement);
-      const canApply = occurrences === 1 && replacement !== "" && replacement !== quote && keepsLines && !breaks.length;
+      // 禁じた行為を新たに書き込む修正案は、適用も提案もしない(修正案を空にして指摘だけ残す)
+      const breaks = verdict.breaks.get(k);
+      const unsure = verdict.unsure.has(k);
+      const canApply = occurrences === 1 && replacement !== "" && replacement !== quote && keepsLines && !breaks && !unsure;
       if (canApply) {
         body = fixedBody;
         applied++;
       }
-      if (breaks.length) {
+      if (breaks) {
         rejected++;
         issues.push({
           quote,
-          problem: `${it.problem.trim()}(修正案が禁止事項「${breaks.join("」「")}」に当たるため、修正案を取り消しました)`,
+          problem: `${it.problem.trim()}(修正案が禁止事項「${breaks}」に当たるため、修正案を取り消しました)`,
           replacement: "",
           applied: false,
         });
+      } else if (unsure) {
+        issues.push({ quote, problem: `${it.problem.trim()}(修正案が禁止事項に当たるか判定できなかったため、自動では直していません)`, replacement, applied: false });
       } else issues.push({ quote, problem: it.problem.trim(), replacement, applied: canApply });
     }
     setScopeText(s, ci, si, body);
-    // 禁止事項の語が本文に残っていれば、指摘として残す
-    for (const f of forbiddenTerms(forbiddenOf(s, ci))) {
-      const n = countTerm(body, f.term);
-      if (!n || issues.some((x) => !x.applied && x.quote.includes(f.term))) continue;
+    // 禁じた行為に当たると判定された文が本文に残っていれば、指摘として残す(同じ箇所の指摘があれば重ねない)
+    for (const v of verdict.violations) {
+      const at = body.indexOf(v.text);
+      if (at < 0) continue;
+      const span = { start: at, end: at + v.text.length };
+      const covered = issues.some((x) => {
+        if (x.applied || !x.quote) return false;
+        const q = body.indexOf(x.quote);
+        return q >= 0 && overlaps(span, { start: q, end: q + x.quote.length });
+      });
+      if (covered) continue;
       issues.push({
-        quote: f.term,
-        problem: `禁止事項「${f.item}」に当たる「${f.term}」が本文に${n}箇所あります。取り除くか、この${unit}を再生成してください。`,
+        quote: v.text.trim(),
+        problem: `禁止事項「${v.item}」に当たる行為が書かれています${v.reason ? `(${v.reason})` : ""}。この箇所を直すか、この${unit}を再生成してください。`,
         replacement: "",
         applied: false,
       });
@@ -857,16 +875,108 @@ async function checkConsistency(ctx: Ctx, ci: number, si?: number) {
   });
   if (applied) ctx.log(`${label}:矛盾・表記の問題 ${applied} 件を自動修正しました`);
   if (rejected) ctx.log(`${label}:禁止事項に当たる修正案 ${rejected} 件を適用しませんでした`);
+  if (dropped) ctx.log(`${label}:禁止事項に当たらない言及を消す指摘 ${dropped} 件を出しませんでした`);
 }
 
-/** before を after に書き換えたときに、新たに増える禁止事項の項目 */
-function addedForbidden(story: Story, ci: number, before: string, after: string): string[] {
-  return forbiddenTerms(forbiddenOf(story, ci))
-    .filter((f) => countTerm(after, f.term) > countTerm(before, f.term))
-    .map((f) => f.item);
+/** 文が禁止事項の行為に当たるかを、モデルに判定させる。判定できなかった場合は null */
+async function judgeForbidden(
+  ctx: Ctx,
+  ci: number,
+  targets: { before: string; text: string; after: string }[],
+): Promise<({ item: string; reason: string } | undefined)[] | null> {
+  if (!targets.length) return [];
+  try {
+    const r = await chatJson<{ results: { id: number; violates: boolean; item: string; reason: string }[] }>(ctx.settings, {
+      messages: forbiddenJudgePrompt(ctx.get(), ci, targets),
+      schema: forbiddenJudgeSchema,
+      signal: ctx.signal,
+      numPredict: targets.length * 80 + 256,
+      temperature: 0.1,
+    });
+    const items = forbiddenOf(ctx.get(), ci);
+    return targets.map((_, i) => {
+      const x = (r.results ?? []).find((y) => y.id === i);
+      if (!x?.violates) return undefined;
+      return { item: items.find((t) => t === x.item?.trim()) ?? x.item?.trim() ?? items[0] ?? "", reason: x.reason?.trim() ?? "" };
+    });
+  } catch (e) {
+    if (ctx.signal.aborted) throw e;
+    return null;
+  }
 }
 
-const addsForbidden = (story: Story, ci: number, before: string, after: string) => addedForbidden(story, ci, before, after).length > 0;
+/**
+ * before を after に書き換えたときに、禁止事項の行為を新たに書き込むか。
+ * 手がかりの語が増えたときだけ、増えた文をモデルに判定させる(判定できなければ、書き込むものとして扱う)。
+ */
+async function introducesForbidden(ctx: Ctx, ci: number, before: string, after: string): Promise<boolean> {
+  const terms = termsOf(forbiddenOf(ctx.get(), ci)).map((t) => t.term);
+  if (!terms.some((t) => countTerm(after, t) > countTerm(before, t))) return false;
+  const added = termSentences(after, terms).filter((x) => !before.includes(x.text));
+  if (!added.length) return false;
+  const v = await judgeForbidden(ctx, ci, added);
+  return v === null || v.some(Boolean);
+}
+
+/** 整合性チェックの指摘と本文について、禁止事項の判定をまとめて行う */
+async function judgeConsistency(
+  ctx: Ctx,
+  ci: number,
+  si: number | undefined,
+  raw: { quote: string; problem: string; replacement: string }[],
+): Promise<{
+  /** 禁じた行為を新たに書き込む修正案(指摘の番号 → 項目) */
+  breaks: Map<number, string>;
+  /** 禁止事項に当たるかを判定できなかった修正案の番号 */
+  unsure: Set<number>;
+  /** 禁じた行為ではない言及を消す指摘の番号 */
+  mentionOnly: Set<number>;
+  /** 禁じた行為に当たると判定された本文の文 */
+  violations: (TermSentence & { item: string; reason: string })[];
+}> {
+  const out = { breaks: new Map<number, string>(), unsure: new Set<number>(), mentionOnly: new Set<number>(), violations: [] as (TermSentence & { item: string; reason: string })[] };
+  const terms = termsOf(forbiddenOf(ctx.get(), ci)).map((t) => t.term);
+  if (!terms.length) return out;
+  const body = scopeText(ctx.get(), ci, si);
+  const sentences = termSentences(body, terms);
+  const count = (text: string) => terms.reduce((n, t) => n + countTerm(text, t), 0);
+  // 修正案で語が増えるもの(禁じた行為を書き込んでいないか)と、語を消すもの(消してよい箇所か)
+  const adds: { k: number; target: { before: string; text: string; after: string } }[] = [];
+  const removes: { k: number; span: { start: number; end: number } }[] = [];
+  raw.forEach((it, k) => {
+    const quote = it.quote?.trim() ?? "";
+    const replacement = it.replacement?.trim() ?? "";
+    const at = quote ? body.indexOf(quote) : -1;
+    if (count(replacement) > count(quote)) {
+      const before = at >= 0 ? body.slice(Math.max(0, at - 120), at) : "";
+      const after = at >= 0 ? body.slice(at + quote.length, at + quote.length + 120) : "";
+      adds.push({ k, target: { before, text: replacement, after } });
+    } else if (at >= 0 && count(quote) > 0 && count(replacement) < count(quote)) {
+      removes.push({ k, span: { start: at, end: at + quote.length } });
+    }
+  });
+  if (!sentences.length && !adds.length) return out;
+  ctx.stage(`${scopeLabel(ctx.get(), ci, si)}の禁止事項を点検中`);
+  const v = await judgeForbidden(ctx, ci, [...sentences, ...adds.map((x) => x.target)]);
+  if (v === null) {
+    // 判定できなかった場合は、語を増やす修正案を当てない(本文は変えず、指摘は残す)
+    for (const a of adds) out.unsure.add(a.k);
+    return out;
+  }
+  sentences.forEach((x, i) => {
+    const hit = v[i];
+    if (hit) out.violations.push({ ...x, ...hit });
+  });
+  adds.forEach((a, i) => {
+    const hit = v[sentences.length + i];
+    if (hit) out.breaks.set(a.k, hit.item);
+  });
+  for (const r of removes) {
+    const bad = out.violations.some((x) => overlaps(r.span, { start: x.start, end: x.start + x.text.length }));
+    if (!bad) out.mentionOnly.add(r.k);
+  }
+  return out;
+}
 
 async function stepProofread(ctx: Ctx, ci: number, si?: number) {
   if (!scopeText(ctx.get(), ci, si).trim()) return;

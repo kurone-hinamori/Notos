@@ -100,3 +100,8 @@ export const bracketCheckSchema = (speakers: string[]): Schema =>
   obj({
     lines: arr(obj({ id: { type: "integer" }, speaker: { type: "string", enum: speakers } })),
   });
+
+/** 本文の文が禁止事項の行為に当たるかの判定 */
+export const forbiddenJudgeSchema = obj({
+  results: arr(obj({ id: { type: "integer" }, violates: { type: "boolean" }, item: str, reason: str })),
+});

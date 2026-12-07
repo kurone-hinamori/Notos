@@ -111,7 +111,7 @@ export function ForbiddenField(props: { scope: keyof typeof FORBIDDEN_NOTE; valu
       <small className="muted">
         {items.length ? `${items.length}件:${items.join(" / ")}。` : ""}
         {FORBIDDEN_NOTE[scope]}
-        校閲でも、書かれていないかを点検し、禁止事項に当たる修正はしません(「唐辛子の使用」のような項目は、「唐辛子」が本文に残っていれば指摘します)。
+        禁止するのは行為です。「唐辛子の使用」なら唐辛子を使うことだけを禁じ、在庫を確かめるなど使わない形で触れる文はそのまま残します。校閲でも、禁じた行為が書かれていないかを点検し、禁じた行為を書き込む修正はしません。
       </small>
     </label>
   );
