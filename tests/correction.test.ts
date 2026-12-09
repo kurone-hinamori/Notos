@@ -376,6 +376,12 @@ test("置き換えは、1箇所に決まるものだけを当てる", () => {
   // 指定のセリフを消す置き換えは当てない
   const r4 = applyEdits("「行こう」と彼は言った。", [{ quote: "「行こう」と彼は言った。", replacement: "彼は黙った。", scene: 0 }], ["「行こう」"]);
   assert.equal(r4.applied.length, 0);
+  // 本文にない英字が混じった修正案(モデルの出力の崩れ)は当てない。本文にある英字はよい
+  const r5 = applyEdits("音だけだ。HPが減る。", [{ quote: "音だけだ。", replacement: "音だけだ clogg", scene: 0 }], []);
+  assert.equal(r5.applied.length, 0);
+  assert.match(r5.skipped[0].reason, /英字/);
+  const r6 = applyEdits("音だけだ。HPが減る。", [{ quote: "音だけだ。", replacement: "音とHPだけだ。", scene: 0 }], []);
+  assert.equal(r6.applied.length, 1);
 });
 
 test("構成の見直しは、元と違うものだけを残し、場面の数は変えない", () => {

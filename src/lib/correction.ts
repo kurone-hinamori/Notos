@@ -70,6 +70,14 @@ export function replaceIn(scene: string, at: number, quote: string, replacement:
   return scene.slice(0, at) + r + scene.slice(at + quote.length);
 }
 
+/**
+ * 修正案に、元の本文にない英字の並びが混じっているか。
+ * モデルが置き換えの文の終わりに意味のない英字(「…音だけだ clogg」など)を付けることがあったため、当てずに知らせる。
+ */
+export function strayLatin(original: string, replacement: string): boolean {
+  return (replacement.match(/[A-Za-zＡ-Ｚａ-ｚ]{2,}/g) ?? []).some((w) => !original.includes(w));
+}
+
 /** 置き換えで、指定のセリフが消えないか */
 export function keepsLines(before: string, after: string, lines: string[]): boolean {
   return lines.every((l) => !hasLine(before, l) || hasLine(after, l));
@@ -93,6 +101,7 @@ export function applyEdits(body: string, edits: FixEdit[], lines: string[], offs
     const at = scene === undefined ? -1 : locateEdit(scene, e.quote, k === 0 ? offset : undefined);
     if (!e.replacement.trim() || e.replacement === e.quote) return void skipped.push({ edit: e, reason: "修正案がありません" });
     if (at < 0) return void skipped.push({ edit: e, reason: "該当箇所が本文の中で1箇所に決まりません" });
+    if (strayLatin(scene, e.replacement)) return void skipped.push({ edit: e, reason: "修正案に、本文にない英字が混じっています" });
     const next = replaceIn(scene, at, e.quote, e.replacement);
     if (!keepsLines(scene, next, lines)) return void skipped.push({ edit: e, reason: "指定のセリフが消えてしまいます" });
     scenes[e.scene] = next;

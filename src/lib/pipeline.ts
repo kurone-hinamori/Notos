@@ -33,7 +33,7 @@ import {
   FIX_MODE_LABEL,
   type ConceptRequest,
 } from "./prompts";
-import { applyEdits, bodyKey, findCorrection, keepsLines, locateEdit, modeOf, outlineChanges, applyNotes, sceneOf, sceneOfQuote } from "./correction";
+import { applyEdits, bodyKey, findCorrection, strayLatin, keepsLines, locateEdit, modeOf, outlineChanges, applyNotes, sceneOf, sceneOfQuote } from "./correction";
 import { changedTermSentences, decideIssue, dropsMention, overlaps, planJudgement, readVerdicts, termsOf, type IssueDecision, type JudgeTarget, type TermSentence } from "./forbidden";
 import {
   forbiddenJudgeSchema,
@@ -1326,9 +1326,11 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
               ? "該当箇所が本文の中で1箇所に決まりません"
               : !replacement
                 ? "置き換えでは直せません"
-                : !keepsLines(scene, next, lines)
-                  ? "指定のセリフが消えてしまうため、当てません"
-                  : undefined;
+                : strayLatin(scene, replacement)
+                  ? "修正案に、本文にない英字が混じっているため当てません"
+                  : !keepsLines(scene, next, lines)
+                    ? "指定のセリフが消えてしまうため、当てません"
+                    : undefined;
       items.push({ quote, problem: x.problem.trim(), replacement: d.kind === "breaks" ? "" : replacement, scene: si, auto: !note, ...(note ? { note } : {}) });
     });
     if (r.rewrite) rewrite = true;
