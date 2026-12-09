@@ -1,5 +1,5 @@
 import type { ChatMessage } from "./ollama";
-import type { Bible, BookPlan, CharacterSheet, SharedContext, SharedEntryContext, Story } from "../types";
+import type { Bible, BookPlan, CharacterSheet, Correction, FixMode, SharedContext, SharedEntryContext, Story } from "../types";
 import { bibleToText, dialogueLines, splitScenes, tail } from "./text";
 import { explainForbidden, parseForbidden } from "./forbidden";
 
@@ -466,7 +466,7 @@ ${linesText(opts.later)}
 - これらは後の場面で使うので、この場面では誰にも言わせないこと(同じ意味の言い回しも避ける)。
 `
     : ""
-}${forbiddenRules(story, ci)}本文のみを出力してください。${
+}${revisionRules(story, ci)}${forbiddenRules(story, ci)}本文のみを出力してください。${
   forbiddenOf(story, ci).length ? `禁止事項(${forbiddenOf(story, ci).join("、")})に当たる行為・出来事は書かないこと。` : ""
 }`;
 
@@ -751,7 +751,7 @@ export function consistencyPrompt(story: Story, ci: number, si?: number): ChatMe
       role: "user",
       content: `【設定資料】
 ${bibleToText(story.bible)}
-
+${revisionRules(story, ci)}
 ${prev ? `【これまでの章の要約】\n${prev}\n` : ""}
 【点検する本文:第${ci + 1}章「${ch.title}」】
 ${ch.body}
@@ -828,7 +828,7 @@ function sceneConsistencyPrompt(story: Story, ci: number, si: number): ChatMessa
       role: "user",
       content: `【設定資料】
 ${bibleToText(story.bible)}
-
+${revisionRules(story, ci)}
 ${previous && ci === 0 ? `【前の話までのあらすじ】\n${previous}\n\n` : ""}${prev ? `【これまでの章の要約】\n${prev}\n\n` : ""}${scope.before ? `【この場面より前の本文(参考。点検の対象ではない)】\n${tail(scope.before, 2500)}\n\n` : ""}【点検する本文:${scope.label}】
 ${scope.text}
 
@@ -1115,6 +1115,231 @@ ${numbered}
 - 頭の中で思ったこと、想像した言葉、うわさや引用、書名や呼び名など、その場で実際に話されていないものは「${OTHER_SPEAKER}」にします。
 - 判断できないものも「${OTHER_SPEAKER}」にします。
 - id:行の番号。speaker:次のどれか(${bracketSpeakers(story).join(" / ")})。`,
+    },
+  ];
+}
+
+// ---------------------------------------------------------------- 本文への指摘
+
+/** 直し方の呼び方 */
+export const FIX_MODE_LABEL: Record<FixMode, string> = { partial: "部分修正", scene: "場面の書き直し", episode: "1話の書き直し" };
+
+/** 書き直しの間だけ渡す、作者の修正の指示(執筆と校閲の両方で使う) */
+export function revisionRules(story: Story, ci: number): string {
+  const r = story.chapters[ci]?.revision?.trim();
+  if (!r) return "";
+  return `
+【作者の修正の指示(最優先)】
+${r}
+- この指示は、設定資料・これまでの展開・直前の本文よりも優先する。設定資料やこれまでの本文に指示と食い違う内容があっても、指示に従う。
+- ただし、禁止事項と指定のセリフの決まりは、これまでどおり守る。
+`;
+}
+
+/** 書き直しで渡す修正の指示を作る */
+export function revisionText(c: Pick<Correction, "note" | "quote">, change: string): string {
+  return [
+    `- 指摘:${c.note.trim()}`,
+    c.quote.trim() && `- 指摘された箇所(直す前の本文):「${c.quote.trim().slice(0, 300)}」`,
+    change.trim() && `- 修正で正しくなる事実:${change.trim()}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** 設定資料の項目のうち、「追記」(本文で判明したこと)があるもの */
+function notesText(b: Bible): string {
+  return [...b.characters, ...b.places, ...b.items, ...b.terms]
+    .filter((x) => x.notes?.trim())
+    .map((x) => `- ${x.name}:${x.notes.trim()}`)
+    .join("\n");
+}
+
+function beatsText(beats: string[], titles?: string[]): string {
+  return beats.map((b, i) => `${i + 1}. ${titles?.[i] ? `【${titles[i]}】` : ""}${b}`).join("\n");
+}
+
+/** 指摘の内容から、直し方(部分修正・場面の書き直し・1話の書き直し)を提案してもらう */
+export function fixSuggestPrompt(story: Story, c: Correction): ChatMessage[] {
+  const ch = story.chapters[0];
+  const scenes = splitScenes(ch?.body ?? "");
+  const scene = c.scene !== undefined ? scenes[c.scene] : undefined;
+  return [
+    { role: "system", content: `${EDITOR}作者から本文への指摘を受けて、どの範囲を直すのがよいかを判断します。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `連載小説の1話「${story.title}」への作者の指摘です。
+
+【この話のあらすじ】
+${story.synopsis}
+
+【この話の場面構成】
+${beatsText(ch?.beats ?? [])}
+
+${c.quote.trim() ? `【指摘された箇所(場面${(c.scene ?? 0) + 1})】\n「${c.quote.trim()}」\n\n` : "【指摘の範囲】話全体\n\n"}${scene ? `【その場面の本文】\n${scene}\n\n` : ""}【作者の指摘】
+${c.note.trim()}
+
+この指摘を直すには、次のどれがよいかを選んでください。
+- partial(部分修正):名前・数字・言い回し・小さな事実の誤りなど、指摘された箇所(またはいくつかの文)を置き換えれば、前後とつじつまが合うもの。
+- scene(場面の書き直し):1つの場面の出来事や流れを変える必要があるが、ほかの場面には影響しないもの。
+- episode(1話の書き直し):人物の行動の結果(同行する・離脱する・死ぬ・手に入れる・失うなど)や話の筋が変わり、いくつもの場面にかかわるもの。
+- 迷ったら、指摘を確実に直せる、より広い直し方を選ぶ。
+- mode:上のどれか。scene:mode が scene のとき書き直す場面の番号(1始まり)。それ以外は0。reason:そう判断した理由を60字以内で。`,
+    },
+  ];
+}
+
+/** 指摘にあわせて、あらすじ・構成・設定資料の追記を見直し、修正で正しくなる事実をまとめてもらう */
+export function fixPlanPrompt(story: Story, c: Correction, mode: FixMode): ChatMessage[] {
+  const ch = story.chapters[0];
+  const notes = notesText(story.bible);
+  return [
+    { role: "system", content: `${EDITOR}作者の指摘に合わせて、連載小説の1話の構成と設定資料を見直します。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `連載小説の1話「${story.title}」を、作者の指摘に沿って${FIX_MODE_LABEL[mode]}で直します。
+
+${story.shared?.previous ? `【前の話までのあらすじ】\n${story.shared.previous}\n\n` : ""}【この話のあらすじ】
+${story.synopsis}
+
+【この話の章のあらすじ】
+${ch?.plan ?? ""}
+
+【この話の場面構成(全${ch?.beats.length ?? 0}場面)】
+${beatsText(ch?.beats ?? [])}
+${notes ? `\n【設定資料の追記(本文で判明したこと)】\n${notes}\n` : ""}
+${c.quote.trim() ? `【指摘された箇所(場面${(c.scene ?? 0) + 1})】\n「${c.quote.trim()}」\n\n` : ""}【作者の指摘】
+${c.note.trim()}
+
+【出力】
+- change:この修正で正しくなる事実を、後の話を書く人が守るべき形で、1〜3文(150字以内)で書く。例:「サイゼはレオンに同行せず、村に残った。以後、レオンの一行は火と水の魔法を使えない」。指摘が表記や言い回しだけの場合は、その内容を書く。
+- synopsis・plan:指摘と食い違う部分だけを直した全文。直す必要がなければ、元の文をそのまま返す。
+- beats:場面構成。要素数は必ず${ch?.beats.length ?? 0}にする。指摘と食い違う場面だけを直し、ほかの場面は元の文をそのまま返す。${mode === "partial" ? "部分修正なので、出来事は変えず、指摘された事実の書き方だけを直す。" : ""}
+- notes:設定資料の追記のうち、指摘と食い違うものを直した全文(name は上の表記と同じ)。直す必要のあるものだけを入れ、なければ空配列。
+- 作者の指摘を、設定資料やこれまでの本文より優先する。${forbiddenOf(story, 0).length ? `\n- 禁止事項(${forbiddenOf(story, 0).join("、")})に当たる出来事は、構成にも入れない。` : ""}`,
+    },
+  ];
+}
+
+/** 選んだ範囲だけを、指摘に沿って書き直してもらう */
+export function fixPassagePrompt(story: Story, c: Correction, scene: string, keepLines: string[]): ChatMessage[] {
+  const at = c.offset ?? scene.indexOf(c.quote);
+  const before = at >= 0 ? scene.slice(Math.max(0, at - 600), at) : "";
+  const after = at >= 0 ? scene.slice(at + c.quote.length, at + c.quote.length + 400) : "";
+  const items = forbiddenOf(story, 0);
+  return [
+    { role: "system", content: `${EDITOR}作者の指摘に沿って、小説の本文の一部だけを書き直します。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `【設定資料】
+${bibleToText(story.bible)}
+${revisionRules(story, 0)}
+【直す箇所の前の本文】
+${before || "(なし)"}
+
+【直す箇所】
+${c.quote}
+
+【直す箇所の後の本文】
+${after || "(なし)"}
+
+【作者の指摘】
+${c.note.trim()}
+
+【直す箇所】だけを、作者の指摘に沿って書き直してください。
+- replacement:【直す箇所】と置き換える文章。前後の本文にそのままつながるようにする。前後の本文の内容を繰り返さない。
+- 段落の区切りは改行1つ。空行を入れない。文体・口調・視点は前後に合わせる。
+- 指摘と関係のないところは変えない。${keepLines.length ? `\n- 次のセリフは作者が指定したものなので、一字も変えずに残す:${keepLines.join("")}` : ""}${
+        items.length ? `\n- 禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(items)}` : ""
+      }`,
+    },
+  ];
+}
+
+/** 範囲を決めずに部分修正で直すとき、話全体から直す箇所を挙げてもらう */
+export function fixEditsPrompt(story: Story, c: Correction): ChatMessage[] {
+  const scenes = splitScenes(story.chapters[0]?.body ?? "");
+  const items = forbiddenOf(story, 0);
+  return [
+    { role: "system", content: `あなたは小説の校閲者です。作者の指摘に沿って、本文の直す箇所と修正案を挙げます。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `【設定資料】
+${bibleToText(story.bible)}
+${revisionRules(story, 0)}
+【本文】(■で始まる行は場面の区切りの見出しで、本文ではありません)
+${scenes.map((s, i) => `■場面${i + 1}\n${s}`).join("\n\n")}
+
+【作者の指摘】
+${c.note.trim()}
+
+作者の指摘を直すために置き換える必要がある箇所を、すべて issues に挙げてください(最大12件)。
+- quote:本文の該当箇所を、一字一句そのまま抜き出す(本文中に1回しか現れない部分。1〜3文程度)。■の見出しは含めない。
+- problem:指摘とどう食い違っているかを簡潔に。
+- replacement:quote と置き換える文章。前後の本文にそのままつながるようにする。
+- 指摘と関係のない箇所は挙げない。${items.length ? `\n- replacement に禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(items)}` : ""}`,
+    },
+  ];
+}
+
+/** 前の話の修正の内容 */
+function impactSource(src: ImpactSourceText): string {
+  return `【前の話で作者が行った修正】
+${src.title ? `「${src.title}」の本文を直しました。` : ""}修正で正しくなった事実(これが正しい):
+${src.change.trim()}`;
+}
+
+export type ImpactSourceText = { title: string; change: string };
+
+/** 後の話の1場面に、前の話の修正と食い違う箇所がないかを点検する */
+export function impactPrompt(story: Story, si: number, src: ImpactSourceText): ChatMessage[] {
+  const ch = story.chapters[0];
+  const scenes = splitScenes(ch?.body ?? "");
+  const before = scenes.slice(0, si).join("\n\n");
+  return [
+    { role: "system", content: `あなたは連載小説の校閲者です。前の話の修正によって、後の話の本文に矛盾が生じていないかを点検します。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `${impactSource(src)}
+
+${story.shared?.previous ? `【前の話までのあらすじ(修正後)】\n${story.shared.previous}\n\n` : ""}【この話「${story.title}」の場面構成】
+${beatsText(ch?.beats ?? [])}
+
+${before ? `【この場面より前の本文(参考。点検の対象ではない)】\n${tail(before, 1500)}\n\n` : ""}【点検する本文:場面${si + 1}】
+${scenes[si] ?? ""}
+
+【点検する本文】のうち、上の「修正で正しくなった事実」と食い違う箇所だけを issues に挙げてください(最大10件)。
+- 例:同行しなくなった人物が一緒にいる・話している・その人物の力(魔法や技能)を使っている、死ななくなった人物が死んだことになっている、手に入れなかった物を持っている、など。
+- 修正と関係のない問題(文章の質、ほかの設定との食い違い)は挙げない。物の名前や人物の名前が出てくるだけで、食い違っていない箇所も挙げない。
+- quote:【点検する本文】の該当箇所を、一字一句そのまま抜き出す(本文中に1回しか現れない部分。1〜3文程度)。
+- problem:何と食い違うかを簡潔に。
+- replacement:quote と置き換えて矛盾をなくす文章(前後にそのままつながるもの)。置き換えだけでは直せない場合は空文字。
+- rewrite:食い違いが場面の出来事の中心にあり、置き換えでは直せず、場面を書き直す必要があれば true。
+- reason:判断の理由を60字以内で。食い違いがなければ issues は空配列、rewrite は false。${
+        forbiddenOf(story, 0).length ? `\n- replacement に禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(forbiddenOf(story, 0))}` : ""
+      }`,
+    },
+  ];
+}
+
+/** 後の話のあらすじ・構成・設定資料の追記が、前の話の修正と食い違っていないかを点検する */
+export function impactOutlinePrompt(story: Story, src: ImpactSourceText): ChatMessage[] {
+  const ch = story.chapters[0];
+  const notes = notesText(story.bible);
+  return [
+    { role: "system", content: `あなたは連載小説の編集者です。前の話の修正によって、後の話の企画や設定に矛盾が生じていないかを点検します。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `${impactSource(src)}
+
+【この話「${story.title}」のあらすじ】
+${story.synopsis}
+${ch ? `\n【この話の章のあらすじ】\n${ch.plan}\n\n【この話の場面構成(全${ch.beats.length}場面)】\n${beatsText(ch.beats)}\n` : ""}${notes ? `\n【この話の設定資料の追記】\n${notes}\n` : ""}
+上の内容に、「修正で正しくなった事実」と食い違うところがあるかを判定してください。
+- conflict:食い違いがあれば true。物の名前や人物の名前が出てくるだけで、食い違っていなければ false。
+- reason:判断の理由を80字以内で。
+- conflict が true のとき:synopsis・plan は食い違う部分だけを直した全文、beats は要素数を${ch?.beats.length ?? 0}のまま食い違う場面だけを直した全体、notes は食い違う追記だけを直した全文(name は上の表記と同じ)。直す必要がないものは、元の文をそのまま返す(notes は空配列)。
+- conflict が false のとき:synopsis・plan は空文字、beats・notes は空配列。`,
     },
   ];
 }

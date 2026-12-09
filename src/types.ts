@@ -106,6 +106,106 @@ export interface Chapter {
   previous?: Pick<Chapter, "body" | "sceneDone" | "digest" | "proofread" | "sceneProofread" | "issues">;
   /** 場面(0始まり)を書き直す前の本文(1つ前だけ) */
   previousScenes?: Record<string, { text: string; digest: string; issues: Issue[] }>;
+  /** 本文への指摘に沿って書き直している間だけ使う、作者の修正の指示(保存する本文には残さない) */
+  revision?: string;
+}
+
+/** 本文への指摘の直し方。partial: 選んだ範囲だけ、scene: 場面(連載1回分)を書き直す、episode: 1話を書き直す */
+export type FixMode = "partial" | "scene" | "episode";
+export const FIX_MODES: FixMode[] = ["partial", "scene", "episode"];
+
+/** 本文の一部の置き換え */
+export interface FixEdit {
+  /** 本文の該当箇所(本文のまま) */
+  quote: string;
+  replacement: string;
+  /** 該当箇所のある場面(0始まり) */
+  scene: number;
+  problem?: string;
+}
+
+/** 設定資料の項目の「判明したこと」の書き換え */
+export interface NoteFix {
+  name: string;
+  notes: string;
+}
+
+/** 指摘に沿った修正案(採用するまで本文には当てない) */
+export interface FixDraft {
+  mode: FixMode;
+  /** 場面の書き直しの対象(0始まり) */
+  scene?: number;
+  /** 修正後の本文(話全体) */
+  body: string;
+  /** 部分修正:当てる置き換え */
+  edits?: FixEdit[];
+  /** 部分修正:当てられなかった置き換えと理由 */
+  skipped?: { edit: FixEdit; reason: string }[];
+  /** 修正にあわせて変える、あらすじ・構成・サブタイトル・設定資料(変えないものは未設定) */
+  synopsis?: string;
+  plan?: string;
+  beats?: string[];
+  sceneTitles?: string[];
+  notes?: NoteFix[];
+  /** 書き直した場面の校閲の結果 */
+  issues?: Issue[];
+  sceneProofread?: boolean[];
+  /** 修正で変わる事実(以降の話の確認に使う) */
+  change: string;
+  createdAt: string;
+  /** 修正案を作ったときの本文の目印(その後に本文が変わったかを知るため) */
+  baseKey?: string;
+}
+
+/** 修正を採用する前の話の内容(元に戻すため) */
+export interface EpisodeSnapshot {
+  synopsis: string;
+  chapter: Omit<Chapter, "previous" | "previousScenes" | "revision">;
+  bible: Bible;
+}
+
+/** 本文への指摘(連載の話) */
+export interface Correction {
+  id: string;
+  createdAt: string;
+  /** 指摘した範囲(本文のまま)。空なら話全体への指摘 */
+  quote: string;
+  /** 指摘した範囲のある場面、または書き直す場面(0始まり) */
+  scene?: number;
+  /** 指摘した範囲の、場面の中での位置(同じ文が何度か出てくる場合に使う) */
+  offset?: number;
+  /** 何が間違いか、どうあるべきか */
+  note: string;
+  /** モデルが提案した直し方 */
+  suggested?: { mode: FixMode; scene?: number; reason: string };
+  /** 利用者が選んだ直し方(未設定は提案に従う) */
+  mode?: FixMode;
+  draft?: FixDraft;
+  /** open: 対応中、applied: 採用した、cancelled: 取り消した、reverted: 採用した後に元に戻した */
+  state: "open" | "applied" | "cancelled" | "reverted";
+  appliedAt?: string;
+  /** 採用した修正で変わった事実(以降の話の確認に使う。利用者が直せる) */
+  change?: string;
+  /** 採用する前の内容 */
+  before?: EpisodeSnapshot;
+  /** 前の話の修正の影響を直すための指摘なら、その修正 */
+  origin?: { episodeId: string; correctionId: string };
+}
+
+/** 前の話の修正の影響を確認した結果 */
+export interface ImpactReport {
+  source: { episodeId: string; correctionId: string; title: string; change: string };
+  checkedAt: string;
+  /** 本文で、修正後の事実と食い違う箇所。auto は「部分修正を当てる」で当てられるもの */
+  items: (FixEdit & { problem: string; auto: boolean; note?: string })[];
+  /** 話を書き直すことをすすめるか */
+  rewrite: boolean;
+  reason: string;
+  /** あらすじ・構成・設定資料の更新案(食い違いがなければ未設定) */
+  outline?: { synopsis?: string; plan?: string; beats?: string[]; notes?: NoteFix[]; reason: string };
+  /** 利用者の選択 */
+  decision?: "partial" | "rewrite" | "keep";
+  outlineApplied?: boolean;
 }
 
 export type StoryStatus = "concept" | "producing" | "done";
@@ -148,6 +248,10 @@ export interface Story {
   art?: ArtSet;
   /** 短編集・連載の話で、この話の本文で書かないこと(禁止事項)。1行に1つ、または読点で区切る */
   forbidden?: string;
+  /** 連載の話の本文への指摘と、その修正の履歴 */
+  corrections?: Correction[];
+  /** 前の話の修正の影響を確認した結果(最後に確認したもの) */
+  impact?: ImpactReport;
   /** 構成や話を作り直す前の内容(1つ前だけ) */
   previous?: Pick<Story, "title" | "tagline" | "genre" | "synopsis" | "characters" | "bible" | "chapters" | "status">;
 }
