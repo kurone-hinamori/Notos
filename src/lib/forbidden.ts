@@ -168,27 +168,24 @@ export interface JudgeTarget {
 
 /**
  * モデルの判定結果(results)を、n 個の判定に読み替える。
- * id が範囲外・重複して食い違う・violates が真偽値でない結果は使わず、その文は unknown にする(当てない側に倒す)。
+ * 結果は、id が 0 から n-1 までちょうど1回ずつそろい、どれも violates が真偽値のときだけ使う。
+ * そろわないとき(1始まりの id、抜け・重複・範囲外、violates がない)は、どの文の判定か確かでないので、
+ * すべて unknown にする(当てない側に倒す)。1始まりの id がたまたま範囲内に収まり、別の文の判定を ok と読むのを防ぐため。
  */
 export function readVerdicts(raw: unknown, n: number, items: string[]): Verdict[] {
-  const out: Verdict[] = Array.from({ length: n }, () => ({ state: "unknown" }));
+  const unknown = (): Verdict[] => Array.from({ length: n }, () => ({ state: "unknown" }));
   const results = (raw as { results?: unknown } | null)?.results;
-  if (!Array.isArray(results)) return out;
-  const seen = new Set<number>();
-  const conflict = new Set<number>();
+  if (!Array.isArray(results) || results.length !== n) return unknown();
+  const out: (Verdict | undefined)[] = Array.from({ length: n }, () => undefined);
   for (const r of results as { id?: unknown; violates?: unknown; item?: unknown; reason?: unknown }[]) {
     const id = r?.id;
-    if (typeof id !== "number" || !Number.isInteger(id) || id < 0 || id >= n || typeof r.violates !== "boolean") continue;
+    if (typeof id !== "number" || !Number.isInteger(id) || id < 0 || id >= n || out[id] || typeof r.violates !== "boolean") return unknown();
     const item = typeof r.item === "string" ? r.item.trim() : "";
-    const v: Verdict = r.violates
+    out[id] = r.violates
       ? { state: "violates", item: items.find((t) => t === item) ?? (item || items[0] || ""), reason: typeof r.reason === "string" ? r.reason.trim() : "" }
       : { state: "ok" };
-    if (seen.has(id) && out[id].state !== v.state) conflict.add(id);
-    seen.add(id);
-    out[id] = v;
   }
-  for (const id of conflict) out[id] = { state: "unknown" };
-  return out;
+  return out as Verdict[];
 }
 
 const countAll = (text: string, terms: string[]) => terms.reduce((n, t) => n + countTerm(text, t), 0);
@@ -265,10 +262,12 @@ export function decideIssue(body: string, terms: string[], issue: IssueLike, k: 
 
 /**
  * 本文を書き直した結果(校閲の書き直し、セリフの手直し)で、判定させる文。
- * 語を含む文のうち、書き直す前にそのままの形ではなかったもの(新しく入った文、書き換わった文)。
+ * 語を含む文のうち、書き直す前の本文に同じ文としてはなかったもの(新しく入った文、書き換わった文)。
+ * 文どうしで比べる(新しい文が、前の本文の長い文の一部と同じ文字列でも、文として新しければ判定する)。
  */
 export function changedTermSentences(before: string, after: string, terms: string[]): TermSentence[] {
-  return termSentences(after, terms).filter((x) => !before.includes(x.text));
+  const old = new Set(splitSentences(before).map((x) => x.text.trim()));
+  return termSentences(after, terms).filter((x) => !old.has(x.text.trim()));
 }
 
 /** 書き直しで、語を含む文が消えたか(言及を消す書き直しは採用しない) */

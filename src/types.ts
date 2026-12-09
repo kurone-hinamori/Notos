@@ -164,9 +164,10 @@ export interface EpisodeSnapshot {
   bible: Bible;
   /**
    * この話が残した、共通の登場人物・場所・品物・用語の経緯(採用した後に本文から作り直されるので、戻すときに使う)。
-   * name は共通の設定の名前。未設定は記録していない(以前のデータ)
+   * id は共通の設定の id(同じ名前の設定があっても取り違えないため)、name は表示と以前の控えのための名前。
+   * 未設定は記録していない(以前のデータ)
    */
-  history?: { name: string; text: string }[];
+  history?: { id?: string; name: string; text: string }[];
 }
 
 /** 本文への指摘(連載の話) */

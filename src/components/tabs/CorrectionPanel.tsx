@@ -10,6 +10,7 @@ import {
   adoptInSeries,
   impactClean,
   impactFailures,
+  partialWarning,
   revertInSeries,
   draftIsStale,
   applyImpactOutline,
@@ -440,8 +441,10 @@ function ImpactCard({ index, episode: e, control, running, here }: { index: numb
           <button
             className="small"
             disabled={running}
-            title="置き換えで直せる箇所を、この話に当てます(元に戻せます)"
+            title={missing ? "確認できなかったところがあります。先に確認し直すことをおすすめします" : "置き換えで直せる箇所を、この話に当てます(元に戻せます)"}
             onClick={() => {
+              const warning = partialWarning(r, (si) => `${si + 1}回目`);
+              if (warning && !window.confirm(warning)) return;
               control.mutateAnthology((d) => adoptInSeries(d, index, (s) => void applyImpactPartial(s, s.lines ?? [])));
               run([{ episode: index, task: { kind: "refresh" } }]);
             }}

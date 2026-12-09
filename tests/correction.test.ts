@@ -10,8 +10,10 @@ import {
   adoptDraft,
   adoptInSeries,
   historyOf,
+  restoreHistory,
   impactClean,
   impactFailures,
+  partialWarning,
   revertInSeries,
   applyEdits,
   applyImpactOutline,
@@ -564,7 +566,7 @@ test("採用した修正の前に戻すと、その話の共通の経緯も採�
   const c = addCorrection(ep3, { note: "同行しない", quote: "" });
   c.draft = { mode: "partial", body: "レオンはひとりで旅立った。\n\nサイゼは村に残った。", change: "サイゼは村に残った", createdAt: "" };
   adoptInSeries(a, 0, (s) => void adoptDraft(s, c.id));
-  assert.deepEqual(a.episodes[0].corrections![0].before?.history, [{ name: "サイゼ", text: "レオンに同行した" }]);
+  assert.deepEqual(a.episodes[0].corrections![0].before?.history, [{ id: "saize", name: "サイゼ", text: "レオンに同行した" }]);
   // 採用の後に、書き直した本文から経緯を作り直す(アプリでは refresh の後に行う)
   recordHistory(a, "e3", [
     { name: "サイゼ", change: "村に残った" },
@@ -575,8 +577,8 @@ test("採用した修正の前に戻すと、その話の共通の経緯も採�
   // 戻すと、本文と一緒に経緯も戻る。ほかの話の経緯は変えない
   assert.deepEqual(revertInSeries(a, 0, c.id), { reverted: true, historyRestored: true });
   assert.equal(a.episodes[0].chapters[0].body, EP3.join("\n\n"));
-  assert.deepEqual(historyOf(a, "e3"), [{ name: "サイゼ", text: "レオンに同行した" }]);
-  assert.deepEqual(historyOf(a, "e4"), [{ name: "サイゼ", text: "峠で火を灯した" }]);
+  assert.deepEqual(historyOf(a, "e3"), [{ id: "saize", name: "サイゼ", text: "レオンに同行した" }]);
+  assert.deepEqual(historyOf(a, "e4"), [{ id: "saize", name: "サイゼ", text: "峠で火を灯した" }]);
   assert.deepEqual(a.cast![1].history, []);
   assert.deepEqual(a.shared!.items![0].history, []);
   // 経緯の控えがない(以前に採用した)ものは、呼ぶ側で作り直すよう知らせる
@@ -584,4 +586,48 @@ test("採用した修正の前に戻すと、その話の共通の経緯も採�
   old.draft = { mode: "partial", body: "直した。", change: "", createdAt: "" };
   adoptDraft(ep4, old.id);
   assert.deepEqual(revertInSeries(a, 1, old.id), { reverted: true, historyRestored: false });
+});
+
+test("戻すときの経緯は id で対応させ、同じ名前の共通設定があっても重ねて付けない", () => {
+  const ep = episode("e3", 2, "旅立ち", "旅立つ。", EP3);
+  const blank = { reading: "", role: "", age: "", appearance: "", personality: "", speech: "", background: "", relations: "", notes: "" };
+  const a = {
+    version: 1,
+    kind: "anthology",
+    id: "a",
+    createdAt: "",
+    updatedAt: "",
+    title: "",
+    keywords: [],
+    note: "",
+    author: "",
+    plan: { scenes: 2, charsPerScene: 60 },
+    episodes: [ep],
+    format: "kakuyomu",
+    // 同じ名前の共通設定が2つ(人物と品物)。この話の経緯は、品物の方にだけある
+    cast: [{ ...blank, name: "サイゼ", id: "person", history: [] }],
+    shared: { items: [{ id: "item", name: "サイゼ", description: "", notes: "", history: [{ episodeId: "e3", text: "鍋に名前を付けた" }] }] },
+  } as Anthology;
+  const c = addCorrection(ep, { note: "直す", quote: "" });
+  c.draft = { mode: "partial", body: "直した。", change: "", createdAt: "" };
+  adoptInSeries(a, 0, (s) => void adoptDraft(s, c.id));
+  // 採用の後に、経緯が作り直されて両方に付いた
+  a.cast![0].history.push({ episodeId: "e3", text: "新しい経緯" });
+  a.shared!.items![0].history = [{ episodeId: "e3", text: "新しい経緯" }];
+  revertInSeries(a, 0, c.id);
+  assert.deepEqual(a.cast![0].history, []);
+  assert.deepEqual(a.shared!.items![0].history, [{ episodeId: "e3", text: "鍋に名前を付けた" }]);
+  // id のない以前の控えは、同じ名前のうち最初の設定にだけ付ける
+  restoreHistory(a, "e3", [{ name: "サイゼ", text: "以前の控え" }]);
+  assert.deepEqual(a.cast![0].history, [{ episodeId: "e3", text: "以前の控え" }]);
+  assert.deepEqual(a.shared!.items![0].history, []);
+});
+
+test("確認できなかったところが残っていれば、部分修正を当てる前に確かめてもらう", () => {
+  const base = { source: SOURCE, checkedAt: "", items: [{ quote: "q", replacement: "r", scene: 1, problem: "p", auto: true }], rewrite: false, reason: "" };
+  const unit = (si: number) => `${si + 1}回目`;
+  assert.equal(partialWarning(base, unit), "", "すべて確認できていれば、そのまま当てる");
+  const w = partialWarning({ ...base, failed: { scenes: [0, 2], outline: false } }, unit);
+  assert.ok(w.includes("確認できなかったところがあります(1回目、3回目)"));
+  assert.match(partialWarning({ ...base, failed: { scenes: [], outline: true } }, unit), /あらすじ・構成・設定資料/);
 });

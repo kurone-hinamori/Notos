@@ -6,21 +6,27 @@ import { hasLine, newId, sameName, splitScenes } from "./text";
 // ---------------------------------------------------------------- 共通の設定の経緯
 
 /** 経緯を持つ共通の設定(登場人物・場所・品物・用語) */
-function historyTargets(a: Anthology): { name: string; history: { episodeId: string; text: string }[] }[] {
+function historyTargets(a: Anthology): { id: string; name: string; history: { episodeId: string; text: string }[] }[] {
   return [...(a.cast ?? []), ...(["places", "items", "terms"] as const).flatMap((k) => a.shared?.[k] ?? [])];
 }
 
 /** その話が残した経緯 */
-export function historyOf(a: Anthology, episodeId: string): { name: string; text: string }[] {
-  return historyTargets(a).flatMap((t) => t.history.filter((h) => h.episodeId === episodeId).map((h) => ({ name: t.name, text: h.text })));
+export function historyOf(a: Anthology, episodeId: string): { id: string; name: string; text: string }[] {
+  return historyTargets(a).flatMap((t) => t.history.filter((h) => h.episodeId === episodeId).map((h) => ({ id: t.id, name: t.name, text: h.text })));
 }
 
-/** その話が残した経緯を、控えの内容に戻す(控えにない設定からは、その話の経緯を消す) */
-export function restoreHistory(a: Anthology, episodeId: string, saved: { name: string; text: string }[]) {
-  for (const t of historyTargets(a)) {
+/**
+ * その話が残した経緯を、控えの内容に戻す(控えにない設定からは、その話の経緯を消す)。
+ * 控えと設定は id で対応させる(同じ名前の設定が複数あっても、両方に付けない)。
+ * id のない以前の控えは名前で対応させ、同じ名前の設定が複数あれば最初のものにだけ付ける。
+ */
+export function restoreHistory(a: Anthology, episodeId: string, saved: { id?: string; name: string; text: string }[]) {
+  const targets = historyTargets(a);
+  const owner = (x: { id?: string; name: string }) => (x.id ? targets.find((t) => t.id === x.id) : targets.find((t) => t.name === x.name));
+  for (const t of targets) {
     const kept = t.history.filter((h) => h.episodeId !== episodeId);
     t.history.length = 0;
-    t.history.push(...kept, ...saved.filter((x) => x.name === t.name).map((x) => ({ episodeId, text: x.text })));
+    t.history.push(...kept, ...saved.filter((x) => owner(x) === t).map((x) => ({ episodeId, text: x.text })));
   }
 }
 
@@ -261,6 +267,17 @@ export function applyImpactPartial(s: Story, lines: string[]): string | undefine
 export function impactFailures(r: ImpactReport, unit: (si: number) => string): string {
   if (!r.failed) return "";
   return [...r.failed.scenes.map(unit), ...(r.failed.outline ? ["あらすじ・構成・設定資料"] : [])].join("、");
+}
+
+/**
+ * 部分修正を当てる前に、確かめてもらう文。確認できなかったところがあれば、その場面を挙げる(なければ空文字)。
+ * 見落とした場面を残したまま先へ進まないよう、当てる前に一度止める。
+ */
+export function partialWarning(r: ImpactReport, unit: (si: number) => string): string {
+  const missing = impactFailures(r, unit);
+  if (!missing) return "";
+  return `確認できなかったところがあります(${missing})。そこにも食い違いが残っているかもしれません。
+先に「この話を確認し直す」で確かめることをおすすめします。それでも、確認できた分の部分修正を当てますか?`;
 }
 
 /** 影響の確認で、すべてを確認でき、食い違いも見つからなかったか */
