@@ -7,6 +7,10 @@ import { FIX_MODE_LABEL } from "../../lib/prompts";
 import {
   addCorrection,
   adoptDraft,
+  adoptInSeries,
+  impactClean,
+  impactFailures,
+  revertInSeries,
   draftIsStale,
   applyImpactOutline,
   applyImpactPartial,
@@ -14,7 +18,6 @@ import {
   impactSourceOf,
   latestApplied,
   modeOf,
-  revertCorrection,
   sceneOf,
 } from "../../lib/correction";
 import { isUndecided } from "../../lib/storage";
@@ -34,6 +37,8 @@ export interface CorrectionControl {
   index: number;
   execute: (jobs: Job[]) => void;
   mutateEpisode: (i: number) => Mutate;
+  /** 連載全体を書き換える(話の共通の設定の経緯も一緒に控える・戻すため) */
+  mutateAnthology: (m: (a: Anthology) => void) => void;
   /** その話の本文を開く */
   onOpen: (i: number) => void;
 }
@@ -162,7 +167,7 @@ function CorrectionItem(props: {
   const adopt = (check: boolean) => {
     if (stale && !window.confirm("修正案を作った後に、本文が変わっています。採用すると、その後の変更は消えます(採用する前の本文には戻せます)。採用しますか?")) return;
     const source = impactSourceOf(story, c);
-    mutate((s) => void adoptDraft(s, c.id));
+    control.mutateAnthology((d) => adoptInSeries(d, index, (s) => void adoptDraft(s, c.id)));
     props.run([{ episode: index, task: { kind: "refresh" } }, ...(check ? impactJobs(a, index, source) : [])]);
   };
 
@@ -217,11 +222,11 @@ function CorrectionItem(props: {
             <div className="row wrap issue-actions">
               {c.draft ? (
                 <>
-                  <button className="small primary" disabled={running} title="修正案を本文に当てます。当てる前の本文は残り、後で戻せます" onClick={() => adopt(false)}>
+                  <button className={later.length ? "small" : "small primary"} disabled={running} title="修正案を本文に当てます。当てる前の本文は残り、後で戻せます" onClick={() => adopt(false)}>
                     採用する
                   </button>
                   {later.length > 0 && (
-                    <button className="small" disabled={running} title="採用して、後の話に食い違いがないかを確かめます(後の話は自動では直しません)" onClick={() => adopt(true)}>
+                    <button className="small primary" disabled={running} title="採用して、後の話に食い違いがないかを確かめます(後の話は自動では直しません)" onClick={() => adopt(true)}>
                       採用して以降の話を確認
                     </button>
                   )}
@@ -266,7 +271,13 @@ function CorrectionItem(props: {
                 className="small"
                 disabled={running || !props.canRevert}
                 title={props.canRevert ? "この修正を採用する前の本文・構成・設定資料に戻します" : "最後に採用した修正から順に戻せます"}
-                onClick={() => window.confirm("この修正を採用する前の本文・構成・設定資料に戻します。よろしいですか?") && mutate((s) => void revertCorrection(s, c.id))}
+                onClick={() => {
+                  if (!window.confirm("この修正を採用する前の本文・構成・設定資料と、この話の経緯に戻します。よろしいですか?")) return;
+                  let restored = true;
+                  control.mutateAnthology((d) => void ({ historyRestored: restored } = revertInSeries(d, index, c.id)));
+                  // 経緯の控えがない(以前に採用した)ものは、戻した本文から経緯と要約を作り直す
+                  if (!restored) props.run([{ episode: index, task: { kind: "refresh" } }]);
+                }}
               >
                 この修正の前に戻す
               </button>
@@ -374,6 +385,7 @@ function ImpactCard({ index, episode: e, control, running, here }: { index: numb
   const pending = (e.corrections ?? []).find((c) => c.state === "open" && c.origin?.correctionId === r.source.correctionId);
   const decision = r.decision === "partial" ? "部分修正を当てた" : r.decision === "rewrite" ? "書き直す" : r.decision === "keep" ? "そのまま" : "";
   const nothing = !r.items.length && !r.outline;
+  const missing = impactFailures(r, (si) => `${si + 1}回目`);
   const from = a.episodes.findIndex((x) => x.id === r.source.episodeId);
 
   return (
@@ -387,7 +399,12 @@ function ImpactCard({ index, episode: e, control, running, here }: { index: numb
         </span>
       </div>
       {!written && <p className="muted small-text">本文はまだありません(あらすじ・構成だけを確認しました)。</p>}
-      {nothing && <p className="small-text">食い違う所は見つかりませんでした。</p>}
+      {missing && (
+        <p className="error small-text">
+          確認できなかったところがあります:{missing}。食い違いがないとは言えないので、「この話を確認し直す」で確認してください。
+        </p>
+      )}
+      {impactClean(r) && <p className="small-text">食い違う所は見つかりませんでした。</p>}
       {r.items.length > 0 && (
         <ul className="impact-items">
           {r.items.map((x, k) => (
@@ -425,7 +442,7 @@ function ImpactCard({ index, episode: e, control, running, here }: { index: numb
             disabled={running}
             title="置き換えで直せる箇所を、この話に当てます(元に戻せます)"
             onClick={() => {
-              mutate((s) => void applyImpactPartial(s, s.lines ?? []));
+              control.mutateAnthology((d) => adoptInSeries(d, index, (s) => void applyImpactPartial(s, s.lines ?? [])));
               run([{ episode: index, task: { kind: "refresh" } }]);
             }}
           >
@@ -447,8 +464,13 @@ function ImpactCard({ index, episode: e, control, running, here }: { index: numb
           </button>
         )}
         {r.outline && !r.outlineApplied && (
-          <button className="small" disabled={running} title="あらすじ・構成・設定資料の更新案を、この話に当てます(元に戻せます)" onClick={() => mutate((s) => void applyImpactOutline(s))}>
+          <button className="small" disabled={running} title="あらすじ・構成・設定資料の更新案を、この話に当てます(元に戻せます)" onClick={() => control.mutateAnthology((d) => adoptInSeries(d, index, (s) => void applyImpactOutline(s)))}>
             あらすじ・構成の更新案を当てる
+          </button>
+        )}
+        {missing && (
+          <button className="small" disabled={running} title="同じ修正について、この話をもう一度確認します" onClick={() => run([{ episode: index, task: { kind: "impact", source: r.source } }])}>
+            この話を確認し直す
           </button>
         )}
         {!nothing && !r.decision && (

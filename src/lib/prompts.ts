@@ -1339,7 +1339,10 @@ ${ch ? `\n【この話の章のあらすじ】\n${ch.plan}\n\n【この話の場
 - conflict:食い違いがあれば true。物の名前や人物の名前が出てくるだけで、食い違っていなければ false。
 - reason:判断の理由を80字以内で。
 - conflict が true のとき:synopsis・plan は食い違う部分だけを直した全文、beats は要素数を${ch?.beats.length ?? 0}のまま食い違う場面だけを直した全体、notes は食い違う追記だけを直した全文(name は上の表記と同じ)。直す必要がないものは、元の文をそのまま返す(notes は空配列)。
-- conflict が false のとき:synopsis・plan は空文字、beats・notes は空配列。`,
+- conflict が false のとき:synopsis・plan は空文字、beats・notes は空配列。${
+        forbiddenOf(story, 0).length ? `
+- 直した synopsis・plan・beats に、この話の禁止事項(${forbiddenOf(story, 0).join("、")})に当たる出来事を入れない。` : ""
+      }`,
     },
   ];
 }

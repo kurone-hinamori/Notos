@@ -162,6 +162,11 @@ export interface EpisodeSnapshot {
   synopsis: string;
   chapter: Omit<Chapter, "previous" | "previousScenes" | "revision">;
   bible: Bible;
+  /**
+   * この話が残した、共通の登場人物・場所・品物・用語の経緯(採用した後に本文から作り直されるので、戻すときに使う)。
+   * name は共通の設定の名前。未設定は記録していない(以前のデータ)
+   */
+  history?: { name: string; text: string }[];
 }
 
 /** 本文への指摘(連載の話) */
@@ -203,6 +208,8 @@ export interface ImpactReport {
   reason: string;
   /** あらすじ・構成・設定資料の更新案(食い違いがなければ未設定) */
   outline?: { synopsis?: string; plan?: string; beats?: string[]; notes?: NoteFix[]; reason: string };
+  /** 確認できなかったところ(モデルの呼び出しに失敗した場面(0始まり)と、あらすじ・構成・設定資料の確認)。未設定はすべて確認できた */
+  failed?: { scenes: number[]; outline: boolean };
   /** 利用者の選択 */
   decision?: "partial" | "rewrite" | "keep";
   outlineApplied?: boolean;

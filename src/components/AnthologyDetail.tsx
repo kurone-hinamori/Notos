@@ -384,6 +384,7 @@ export function AnthologyDetail(props: {
                         index,
                         execute: props.execute,
                         mutateEpisode,
+                        mutateAnthology: mutate,
                         onOpen: (i) => {
                           setSelected(i);
                           document.querySelector(".main")?.scrollTo({ top: 0 });

@@ -2,12 +2,17 @@
 // モデルの呼び出し(Ollama の /api/chat)は、プロンプトを見て決まった答えを返すものに差し替える。
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import type { Correction, Settings, Story } from "../src/types.ts";
+import type { Anthology, Correction, Settings, Story } from "../src/types.ts";
 import { DEFAULT_SETTINGS, emptyBible } from "../src/types.ts";
 import { runTask, type Ctx } from "../src/lib/pipeline.ts";
 import {
   addCorrection,
   adoptDraft,
+  adoptInSeries,
+  historyOf,
+  impactClean,
+  impactFailures,
+  revertInSeries,
   applyEdits,
   applyImpactOutline,
   applyImpactPartial,
@@ -19,6 +24,7 @@ import {
   outlineChanges,
   revertCorrection,
 } from "../src/lib/correction.ts";
+import { recordHistory } from "../src/lib/anthology.ts";
 
 // ---------------------------------------------------------------- モデルの代わり
 
@@ -413,4 +419,169 @@ test("元に戻すと、その後に採用した修正も取り消し扱いに�
     ["reverted", "reverted"],
   );
   assert.equal(latestApplied(s), undefined);
+});
+
+// ---------------------------------------------------------------- 確認の失敗・経緯の戻し(レビューの指摘)
+
+const SOURCE = { episodeId: "e3", correctionId: "c", title: "旅立ち", change: "サイゼは村に残った" };
+
+test("以降の話の確認で、確認できなかった場面があれば成功扱いにせず、どの場面かを残す", async () => {
+  commonReplies();
+  // 場面1はモデルの出力が壊れていて読めない(やり直しても同じ)。場面2には食い違いがある
+  on("後の話の本文に矛盾", (_s, user) =>
+    user.includes("【点検する本文:場面1】")
+      ? "{壊れた出力"
+      : { issues: [{ quote: "レオンは泉で水を汲み", problem: "水の魔法がない", replacement: "レオンは泉で水を汲み" }], rewrite: false, reason: "" },
+  );
+  on("後の話の企画や設定に矛盾", () => "{壊れた出力");
+  const ctx = ctxOf(episode("e4", 3, "峠", "峠を越える。", EP4));
+  await runTask(ctx, { kind: "impact", source: SOURCE });
+  const r = ctx.get().impact!;
+  assert.deepEqual(r.failed, { scenes: [0], outline: true });
+  assert.equal(r.items.length, 1, "確認できた場面の指摘は残す");
+  assert.equal(impactFailures(r, (si) => `${si + 1}回目`), "1回目、あらすじ・構成・設定資料");
+  assert.equal(impactClean(r), false);
+  assert.ok(ctx.logs.some((l) => l.includes("確認できなかったところがあります(場面1、あらすじ・構成・設定資料)")));
+  assert.ok(!ctx.logs.some((l) => l.includes("見つかりませんでした")));
+});
+
+test("以降の話の確認がすべて失敗したら、「食い違いなし」にしない", async () => {
+  commonReplies();
+  on("後の話の本文に矛盾", () => "{壊れた出力");
+  on("後の話の企画や設定に矛盾", () => ({ conflict: false, reason: "", synopsis: "", plan: "", beats: [], notes: [] }));
+  const ctx = ctxOf(episode("e4", 3, "峠", "峠を越える。", EP4));
+  await runTask(ctx, { kind: "impact", source: SOURCE });
+  const r = ctx.get().impact!;
+  assert.deepEqual(r.failed, { scenes: [0, 1], outline: false });
+  assert.equal(r.items.length, 0);
+  assert.equal(impactClean(r), false);
+  assert.ok(ctx.logs.some((l) => l.includes("確認できなかったところがあります(場面1、場面2)")));
+  assert.ok(!ctx.logs.some((l) => l.includes("見つかりませんでした")));
+  // すべて確認できて食い違いがなければ、食い違いなし
+  replies = [];
+  commonReplies();
+  on("後の話の本文に矛盾", () => ({ issues: [], rewrite: false, reason: "" }));
+  on("後の話の企画や設定に矛盾", () => ({ conflict: false, reason: "", synopsis: "", plan: "", beats: [], notes: [] }));
+  await runTask(ctx, { kind: "impact", source: SOURCE });
+  assert.equal(ctx.get().impact!.failed, undefined);
+  assert.equal(impactClean(ctx.get().impact!), true);
+  assert.ok(ctx.logs.at(-1)!.includes("見つかりませんでした"));
+});
+
+test("書き直しをすすめるのは、置き換えでは直せない食い違いが多いときだけ", async () => {
+  commonReplies();
+  on("後の話の企画や設定に矛盾", () => ({ conflict: false, reason: "", synopsis: "", plan: "", beats: [], notes: [] }));
+  // 修正案はあるが、引用が本文と一致しない(当てられない)ものが3件:書き直しはすすめない
+  on("後の話の本文に矛盾", (_s, user) =>
+    user.includes("【点検する本文:場面1】")
+      ? { issues: ["一", "二", "三"].map((k) => ({ quote: `本文にない文${k}`, problem: "食い違い", replacement: "直した文" })), rewrite: false, reason: "" }
+      : { issues: [], rewrite: false, reason: "" },
+  );
+  const ctx = ctxOf(episode("e4", 3, "峠", "峠を越える。", EP4));
+  await runTask(ctx, { kind: "impact", source: SOURCE });
+  assert.equal(ctx.get().impact!.items.filter((x) => !x.auto).length, 3);
+  assert.equal(ctx.get().impact!.rewrite, false);
+  // 置き換えでは直せない(修正案がない)ものが3件:書き直しをすすめる
+  replies = [];
+  commonReplies();
+  on("後の話の企画や設定に矛盾", () => ({ conflict: false, reason: "", synopsis: "", plan: "", beats: [], notes: [] }));
+  on("後の話の本文に矛盾", (_s, user) =>
+    user.includes("【点検する本文:場面1】")
+      ? { issues: ["サイゼが指先に火を灯し", "焚き火を起こした", "レオンは黙って"].map((quote) => ({ quote, problem: "食い違い", replacement: "" })), rewrite: false, reason: "" }
+      : { issues: [], rewrite: false, reason: "" },
+  );
+  await runTask(ctx, { kind: "impact", source: SOURCE });
+  assert.equal(ctx.get().impact!.rewrite, true);
+});
+
+test("影響の確認:禁止事項の行為ではない言及を消す修正案は、判定できなかったとは書かずに当てない。あらすじの確認にも禁止事項を渡す", async () => {
+  commonReplies();
+  on("後の話の本文に矛盾", (_s, user) =>
+    user.includes("【点検する本文:場面1】")
+      ? { issues: [{ quote: "棚の唐辛子を確かめた。", problem: "食い違い", replacement: "棚を確かめた。" }], rewrite: false, reason: "" }
+      : { issues: [], rewrite: false, reason: "" },
+  );
+  on("後の話の企画や設定に矛盾", () => ({ conflict: false, reason: "", synopsis: "", plan: "", beats: [], notes: [] }));
+  on("禁止事項に反しているかを判定", (_s, user) => {
+    const n = (user.match(/■id \d+/g) ?? []).length;
+    return { results: Array.from({ length: n }, (_, id) => ({ id, violates: false, item: "", reason: "在庫の確認" })) };
+  });
+  const ep4 = episode("e4", 3, "峠", "峠を越える。", ["峠の夜は冷えた。棚の唐辛子を確かめた。", EP4[1]]);
+  ep4.forbidden = "唐辛子の使用";
+  const ctx = ctxOf(ep4);
+  await runTask(ctx, { kind: "impact", source: SOURCE });
+  const it = ctx.get().impact!.items[0];
+  assert.equal(it.auto, false);
+  assert.match(it.note ?? "", /禁止事項の行為ではない記述を消す/);
+  assert.doesNotMatch(it.note ?? "", /判定できなかった/);
+  assert.match(calls.find((x) => x.system.includes("後の話の企画や設定に矛盾"))!.user, /禁止事項\(唐辛子の使用\)に当たる出来事を入れない/);
+});
+
+test("部分修正の修正案も、校閲と同じく禁止事項の行為ではない言及を消すものは当てない", async () => {
+  commonReplies();
+  on("構成と設定資料を見直します", () => ({ change: "棚を片付けた", synopsis: "", plan: "", beats: [], notes: [] }));
+  on("本文の直す箇所と修正案を挙げます", () => ({
+    issues: [{ quote: "棚の唐辛子を確かめた。", problem: "不要", replacement: "棚を確かめた。" }],
+  }));
+  on("禁止事項に反しているかを判定", (_s, user) => {
+    const n = (user.match(/■id \d+/g) ?? []).length;
+    return { results: Array.from({ length: n }, (_, id) => ({ id, violates: false, item: "", reason: "" })) };
+  });
+  const ep = episode("e3", 2, "旅立ち", "旅立つ。", ["レオンは厨房に入った。棚の唐辛子を確かめた。", EP3[1]]);
+  ep.forbidden = "唐辛子の使用";
+  const ctx = ctxOf(ep);
+  let id = "";
+  ctx.update((s) => void (id = addCorrection(s, { note: "棚の描写は要らない", quote: "", mode: "partial" }).id));
+  await runTask(ctx, { kind: "fixDraft", id });
+  const d = ctx.get().corrections![0].draft!;
+  assert.match(d.body, /棚の唐辛子を確かめた/);
+  assert.equal(d.edits?.length, 0);
+  assert.match(d.skipped![0].reason, /禁止事項の行為ではない記述を消して/);
+});
+
+test("採用した修正の前に戻すと、その話の共通の経緯も採用する前に戻る", () => {
+  const ep3 = episode("e3", 2, "旅立ち", "旅立つ。", EP3);
+  const ep4 = episode("e4", 3, "峠", "峠を越える。", EP4);
+  const a = {
+    version: 1,
+    kind: "anthology",
+    id: "a",
+    createdAt: "",
+    updatedAt: "",
+    title: "",
+    keywords: [],
+    note: "",
+    author: "",
+    plan: { scenes: 2, charsPerScene: 60 },
+    episodes: [ep3, ep4],
+    format: "kakuyomu",
+    cast: [
+      { ...ep3.bible.characters[1], id: "saize", history: [{ episodeId: "e3", text: "レオンに同行した" }, { episodeId: "e4", text: "峠で火を灯した" }] },
+      { ...ep3.bible.characters[0], id: "leon", history: [] },
+    ],
+    shared: { items: [{ id: "i", name: "地図", description: "", notes: "", history: [] }] },
+  } as Anthology;
+  const c = addCorrection(ep3, { note: "同行しない", quote: "" });
+  c.draft = { mode: "partial", body: "レオンはひとりで旅立った。\n\nサイゼは村に残った。", change: "サイゼは村に残った", createdAt: "" };
+  adoptInSeries(a, 0, (s) => void adoptDraft(s, c.id));
+  assert.deepEqual(a.episodes[0].corrections![0].before?.history, [{ name: "サイゼ", text: "レオンに同行した" }]);
+  // 採用の後に、書き直した本文から経緯を作り直す(アプリでは refresh の後に行う)
+  recordHistory(a, "e3", [
+    { name: "サイゼ", change: "村に残った" },
+    { name: "レオン", change: "ひとりで旅立った" },
+    { name: "地図", change: "レオンが持って出た" },
+  ]);
+  assert.equal(historyOf(a, "e3").length, 3);
+  // 戻すと、本文と一緒に経緯も戻る。ほかの話の経緯は変えない
+  assert.deepEqual(revertInSeries(a, 0, c.id), { reverted: true, historyRestored: true });
+  assert.equal(a.episodes[0].chapters[0].body, EP3.join("\n\n"));
+  assert.deepEqual(historyOf(a, "e3"), [{ name: "サイゼ", text: "レオンに同行した" }]);
+  assert.deepEqual(historyOf(a, "e4"), [{ name: "サイゼ", text: "峠で火を灯した" }]);
+  assert.deepEqual(a.cast![1].history, []);
+  assert.deepEqual(a.shared!.items![0].history, []);
+  // 経緯の控えがない(以前に採用した)ものは、呼ぶ側で作り直すよう知らせる
+  const old = addCorrection(ep4, { note: "古い", quote: "" });
+  old.draft = { mode: "partial", body: "直した。", change: "", createdAt: "" };
+  adoptDraft(ep4, old.id);
+  assert.deepEqual(revertInSeries(a, 1, old.id), { reverted: true, historyRestored: false });
 });

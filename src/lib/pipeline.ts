@@ -1255,18 +1255,19 @@ async function partialDraft(ctx: Ctx, c: ReturnType<typeof correctionOf>): Promi
       .map((x) => ({ quote: x.quote.trim(), replacement: cleanProse(x.replacement ?? ""), problem: x.problem?.trim() ?? "", scene: sceneOfQuote(body, x.quote.trim()) }));
   }
   const result = applyEdits(body, edits, lines, c.quote.trim() ? c.offset : undefined);
-  // 禁止事項:置き換えで禁じた行為を書き込むもの、判定できないものは当てない
+  // 禁止事項:置き換えで禁じた行為を書き込むもの、判定できないものは当てない。
+  // 校閲と同じく、禁じた行為ではない言及(棚の唐辛子など)を消す置き換えも当てない
   const scenes = splitScenes(body);
   const after = splitScenes(result.body);
   const bad = new Set<number>();
   for (let si = 0; si < after.length; si++) {
     if (after[si] === scenes[si]) continue;
-    if (!(await rewriteKeepsForbidden(ctx, 0, scenes[si] ?? "", after[si], false))) bad.add(si);
+    if (!(await rewriteKeepsForbidden(ctx, 0, scenes[si] ?? "", after[si], true))) bad.add(si);
   }
   if (!bad.size) return { body: result.body, edits: result.applied, skipped: result.skipped };
   const keep = result.applied.filter((e) => !bad.has(e.scene));
   const again = applyEdits(body, keep, lines, c.quote.trim() ? c.offset : undefined);
-  const dropped = result.applied.filter((e) => bad.has(e.scene)).map((edit) => ({ edit, reason: "禁止事項に当たる、または当たるか判定できません" }));
+  const dropped = result.applied.filter((e) => bad.has(e.scene)).map((edit) => ({ edit, reason: "禁止事項に当たる・当たるか判定できない、または禁止事項の行為ではない記述を消してしまいます" }));
   return { body: again.body, edits: again.applied, skipped: [...result.skipped, ...again.skipped, ...dropped] };
 }
 
@@ -1289,6 +1290,10 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
   const lines = story.lines ?? [];
   const items: ImpactReport["items"] = [];
   const reasons: string[] = [];
+  // 確認できなかった場面(0始まり)。失敗を「食い違いなし」と取り違えないよう、結果に残す
+  const failedScenes: number[] = [];
+  // 置き換えでは直せない(修正案がない)食い違いの数
+  let unfixable = 0;
   let rewrite = false;
   for (let si = 0; si < scenes.length; si++) {
     throwIfAborted(ctx);
@@ -1304,7 +1309,8 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
       });
     } catch (e) {
       if (ctx.signal.aborted) throw e;
-      reasons.push(`場面${si + 1}:確認できませんでした`);
+      failedScenes.push(si);
+      ctx.log(`場面${si + 1}を確認できませんでした`);
       continue;
     }
     const raw = (r.issues ?? []).filter((x) => x.quote?.trim() && x.problem?.trim());
@@ -1320,8 +1326,10 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
       const note =
         d.kind === "breaks"
           ? `修正案が禁止事項「${d.item}」に当たるため、修正案を取り消しました`
-          : d.kind === "unsure" || d.kind === "mention"
+          : d.kind === "unsure"
             ? "修正案が禁止事項に当たるか判定できなかったため、当てません"
+            : d.kind === "mention"
+              ? "禁止事項の行為ではない記述を消す修正案なので、当てません"
             : at < 0
               ? "該当箇所が本文の中で1箇所に決まりません"
               : !replacement
@@ -1331,6 +1339,7 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
                   : !keepsLines(scene, next, lines)
                     ? "指定のセリフが消えてしまうため、当てません"
                     : undefined;
+      if (!replacement) unfixable++;
       items.push({ quote, problem: x.problem.trim(), replacement: d.kind === "breaks" ? "" : replacement, scene: si, auto: !note, ...(note ? { note } : {}) });
     });
     if (r.rewrite) rewrite = true;
@@ -1339,6 +1348,7 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
 
   ctx.stage("あらすじ・構成・設定資料を確認中");
   let outline: ImpactReport["outline"];
+  let outlineFailed = false;
   try {
     const o = await chatJson<{ conflict?: boolean; reason?: string; synopsis?: string; plan?: string; beats?: string[]; notes?: { name: string; notes: string }[] }>(ctx.settings, {
       messages: impactOutlinePrompt(ctx.get(), source),
@@ -1351,23 +1361,29 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
     if (Object.keys(changes).length) outline = { ...changes, reason: (o.reason ?? "").trim() };
   } catch (e) {
     if (ctx.signal.aborted) throw e;
-    ctx.log("あらすじ・構成の確認に失敗しました");
+    outlineFailed = true;
+    ctx.log("あらすじ・構成・設定資料を確認できませんでした");
   }
-  // 置き換えで直せない食い違いが多いときも、書き直しをすすめる
-  const manual = items.filter((x) => !x.auto).length;
+  // 置き換えでは直せない食い違いが多いときも、書き直しをすすめる(当てない理由が禁止事項や位置のものは数えない)
+  const failed = failedScenes.length || outlineFailed ? { scenes: failedScenes, outline: outlineFailed } : undefined;
   const report: ImpactReport = {
     source,
     checkedAt: new Date().toISOString(),
     items,
-    rewrite: rewrite || manual >= 3,
+    rewrite: rewrite || unfixable >= 3,
     reason: reasons.join(" / "),
     ...(outline ? { outline } : {}),
+    ...(failed ? { failed } : {}),
   };
   ctx.update((s) => void (s.impact = report));
+  const found = items.length || outline;
+  const missing = failed
+    ? `確認できなかったところがあります(${[...failedScenes.map((si) => `場面${si + 1}`), ...(outlineFailed ? ["あらすじ・構成・設定資料"] : [])].join("、")})。もう一度確認してください`
+    : "";
   ctx.log(
-    items.length || outline
-      ? `前の話の修正と食い違う箇所:本文 ${items.length}件${outline ? "、あらすじ・構成の更新案あり" : ""}${report.rewrite ? "(書き直しをすすめます)" : ""}`
-      : "前の話の修正と食い違う箇所は見つかりませんでした",
+    found
+      ? `前の話の修正と食い違う箇所:本文 ${items.length}件${outline ? "、あらすじ・構成の更新案あり" : ""}${report.rewrite ? "(書き直しをすすめます)" : ""}${missing ? `。${missing}` : ""}`
+      : missing || "前の話の修正と食い違う箇所は見つかりませんでした",
   );
 }
 

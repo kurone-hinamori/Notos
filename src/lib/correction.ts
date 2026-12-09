@@ -1,7 +1,55 @@
 // 連載の話の本文への指摘と、その修正(採用・元に戻す・以降の話への影響の反映)。
 // モデルを呼ぶ処理は pipeline.ts にあり、ここでは話の内容の書き換えだけを行う。
-import type { Bible, Correction, EpisodeSnapshot, FixDraft, FixEdit, FixMode, ImpactReport, NoteFix, Story } from "../types";
+import type { Anthology, Bible, Correction, EpisodeSnapshot, FixDraft, FixEdit, FixMode, ImpactReport, NoteFix, Story } from "../types";
 import { hasLine, newId, sameName, splitScenes } from "./text";
+
+// ---------------------------------------------------------------- 共通の設定の経緯
+
+/** 経緯を持つ共通の設定(登場人物・場所・品物・用語) */
+function historyTargets(a: Anthology): { name: string; history: { episodeId: string; text: string }[] }[] {
+  return [...(a.cast ?? []), ...(["places", "items", "terms"] as const).flatMap((k) => a.shared?.[k] ?? [])];
+}
+
+/** その話が残した経緯 */
+export function historyOf(a: Anthology, episodeId: string): { name: string; text: string }[] {
+  return historyTargets(a).flatMap((t) => t.history.filter((h) => h.episodeId === episodeId).map((h) => ({ name: t.name, text: h.text })));
+}
+
+/** その話が残した経緯を、控えの内容に戻す(控えにない設定からは、その話の経緯を消す) */
+export function restoreHistory(a: Anthology, episodeId: string, saved: { name: string; text: string }[]) {
+  for (const t of historyTargets(a)) {
+    const kept = t.history.filter((h) => h.episodeId !== episodeId);
+    t.history.length = 0;
+    t.history.push(...kept, ...saved.filter((x) => x.name === t.name).map((x) => ({ episodeId, text: x.text })));
+  }
+}
+
+/**
+ * 連載の話に修正を当てる(change)。新しく採用した修正の控えに、当てる前のその話の経緯も残す。
+ * 採用の後に経緯は書き直した本文から作り直されるので、戻すときにこの控えで元に戻す。
+ */
+export function adoptInSeries(a: Anthology, index: number, change: (e: Story) => void) {
+  const e = a.episodes[index];
+  const history = historyOf(a, e.id);
+  const was = new Set((e.corrections ?? []).filter((c) => c.state === "applied").map((c) => c.id));
+  change(e);
+  for (const c of e.corrections ?? []) {
+    if (c.state === "applied" && !was.has(c.id) && c.before && !c.before.history) c.before.history = structuredClone(history);
+  }
+}
+
+/**
+ * 連載の話で、採用した修正の前に戻す(本文・あらすじ・設定資料と、その話の経緯)。
+ * 経緯の控えがない(以前のデータ)ときは false を返すので、呼ぶ側で戻した本文から経緯を作り直す。
+ */
+export function revertInSeries(a: Anthology, index: number, id: string): { reverted: boolean; historyRestored: boolean } {
+  const e = a.episodes[index];
+  const saved = findCorrection(e, id)?.before?.history;
+  if (!revertCorrection(e, id)) return { reverted: false, historyRestored: false };
+  if (!saved) return { reverted: true, historyRestored: false };
+  restoreHistory(a, e.id, saved);
+  return { reverted: true, historyRestored: true };
+}
 
 /** 本文の目印(修正案を作った後に本文が変わったかを知るため。中身の比較の代わり) */
 export function bodyKey(body: string): string {
@@ -208,6 +256,15 @@ export function applyImpactPartial(s: Story, lines: string[]): string | undefine
   r.decision = "partial";
   return c.id;
 }
+
+/** 影響の確認で、確認できなかったところ(場面は unit で呼ぶ)。すべて確認できたら空文字 */
+export function impactFailures(r: ImpactReport, unit: (si: number) => string): string {
+  if (!r.failed) return "";
+  return [...r.failed.scenes.map(unit), ...(r.failed.outline ? ["あらすじ・構成・設定資料"] : [])].join("、");
+}
+
+/** 影響の確認で、すべてを確認でき、食い違いも見つからなかったか */
+export const impactClean = (r: ImpactReport) => !r.items.length && !r.outline && !impactFailures(r, String);
 
 /** 影響の確認の結果から、その話を書き直すための指摘を作る。作った指摘の id を返す */
 export function impactRewriteCorrection(s: Story): string | undefined {
