@@ -141,13 +141,35 @@ test("3: 判定結果が欠けている・ずれている・violates がない�
     5,
     ITEMS,
   );
-  assert.deepEqual(v, [OK, UNKNOWN, { state: "violates", item: "唐辛子の使用", reason: "刻んで加えた" }, UNKNOWN, UNKNOWN]);
+  // id がそろわない結果は、正しく見える分も含めてすべて使わない
+  assert.deepEqual(v, [UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN]);
+});
+
+test("3: 判定の id が 0 から n-1 まで1回ずつそろわなければ、すべて unknown にする", () => {
+  const r = (id: number, violates: boolean) => ({ id, violates, item: violates ? "唐辛子の使用" : "", reason: "" });
+  // そろっていれば、そのまま使う
+  assert.deepEqual(readVerdicts({ results: [r(1, false), r(0, true)] }, 2, ITEMS), [{ state: "violates", item: "唐辛子の使用", reason: "" }, OK]);
+  // 1始まりの id(範囲内に収まる 1 だけが残り、別の文の判定を ok と読んでしまう形)
+  assert.deepEqual(readVerdicts({ results: [r(1, true), r(2, false)] }, 2, ITEMS), [UNKNOWN, UNKNOWN]);
+  assert.deepEqual(readVerdicts({ results: [r(1, false), r(2, false), r(3, false)] }, 3, ITEMS), [UNKNOWN, UNKNOWN, UNKNOWN]);
+  // 抜け・同じ判定の重複・多すぎる
+  assert.deepEqual(readVerdicts({ results: [r(0, false)] }, 2, ITEMS), [UNKNOWN, UNKNOWN]);
+  assert.deepEqual(readVerdicts({ results: [r(0, false), r(0, false)] }, 2, ITEMS), [UNKNOWN, UNKNOWN]);
+  assert.deepEqual(readVerdicts({ results: [r(0, false), r(1, false), r(1, false)] }, 2, ITEMS), [UNKNOWN, UNKNOWN]);
 });
 
 test("書き直しの結果は、書き換わった語を含む文だけを判定し、言及が消えたかも分かる", () => {
   const after = BODY.replace(STOCK, "リオは唐辛子を刻んで鍋に入れた。");
   assert.deepEqual(changedTermSentences(BODY, after, TERMS).map((x) => x.text), ["リオは唐辛子を刻んで鍋に入れた。"]);
   assert.deepEqual(changedTermSentences(BODY, BODY.replace("塩を", "塩を少し"), TERMS), []);
+  // 新しい文の全文が、直す前の本文の文の一部(部分文字列)になっていても、文として新しければ判定する
+  const before2 = "リオは唐辛子を刻まずに入れた鍋を、そっと棚に戻した。";
+  const added = "唐辛子を刻まずに入れた";
+  assert.ok(before2.includes(added));
+  const after2 = `${before2}\n${added}`;
+  assert.deepEqual(changedTermSentences(before2, after2, TERMS).map((x) => x.text), [added]);
+  // 文が丸ごと同じなら、判定しない(場所が変わっただけの文も同じ)
+  assert.deepEqual(changedTermSentences(before2, `開店前。\n${before2}`, TERMS), []);
   assert.equal(dropsMention(BODY, BODY.replace(STOCK, ""), TERMS), true);
   assert.equal(dropsMention(BODY, after, TERMS), false);
 });

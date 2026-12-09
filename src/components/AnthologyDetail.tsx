@@ -14,6 +14,7 @@ import { keepPlace, readPlace } from "../lib/place";
 import { OverviewTab } from "./tabs/OverviewTab";
 import { ProductionTab } from "./tabs/ProductionTab";
 import { SceneBodyTab } from "./tabs/SceneBodyTab";
+import type { CorrectionControl } from "./tabs/CorrectionPanel";
 import { BibleTab } from "./tabs/BibleTab";
 import { ExportTab } from "./tabs/ExportTab";
 import { BracketSelect, Field, PreviousStory, RubyRulesEditor, Section, SectionMenu } from "./ui";
@@ -376,6 +377,21 @@ export function AnthologyDetail(props: {
                 onRemove={() => removeEpisode(index)}
                 onPromote={(c) => promote(index, c)}
                 onCastIds={(ids) => setCastIds(index, ids)}
+                correction={
+                  serial
+                    ? {
+                        anthology: a,
+                        index,
+                        execute: props.execute,
+                        mutateEpisode,
+                        mutateAnthology: mutate,
+                        onOpen: (i) => {
+                          setSelected(i);
+                          document.querySelector(".main")?.scrollTo({ top: 0 });
+                        },
+                      }
+                    : undefined
+                }
                 onShowBible={() => {
                   setTab("info");
                   window.setTimeout(() => document.getElementById("episode-bible")?.scrollIntoView({ block: "start" }), 0);
@@ -451,6 +467,8 @@ function EpisodePanel(props: {
   onCastIds: (ids: string[]) => void;
   /** カクヨム連載:設定資料は「連載の情報」タブにあるので、そこを開く */
   onShowBible: () => void;
+  /** カクヨム連載:本文への指摘と、以降の話の確認 */
+  correction?: CorrectionControl;
 }) {
   const { anthology: a, index, episode: ep, run } = props;
   const serial = isKakuyomu(a);
@@ -640,7 +658,20 @@ function EpisodePanel(props: {
           disabled={run.running && run.storyId !== ep.id}
         />
       )}
-      {tab === "body" && <SceneBodyTab story={ep} mutate={props.mutate} start={props.start} running={run.running} serial={serial} onStep={(d) => props.onStep(d)} prevEpisode={index > 0} nextEpisode={index < a.episodes.length - 1} hasSpeechRules={(a.speechRules ?? []).some((r) => r.who.trim())} />}
+      {tab === "body" && (
+        <SceneBodyTab
+          story={ep}
+          mutate={props.mutate}
+          start={props.start}
+          running={run.running}
+          serial={serial}
+          onStep={(d) => props.onStep(d)}
+          prevEpisode={index > 0}
+          nextEpisode={index < a.episodes.length - 1}
+          hasSpeechRules={(a.speechRules ?? []).some((r) => r.who.trim())}
+          correction={props.correction}
+        />
+      )}
       {tab === "bible" && !serial && (
         <BibleTab
           story={ep}

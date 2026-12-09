@@ -196,7 +196,8 @@ export function useStoryManager(settings: Settings) {
       const afterEpisode = async (ctx: Ctx, job: Job) => {
         const a = ref.current;
         if (!isAnthology(a) || !isSeries(a) || job.episode === undefined) return;
-        if (!job.historyOnly && job.task.kind !== "all" && job.task.kind !== "chapter") return;
+        // 修正を採用した後(refresh)も、書き直した本文で経緯を記録し直す
+        if (!job.historyOnly && job.task.kind !== "all" && job.task.kind !== "chapter" && job.task.kind !== "refresh") return;
         const e = a.episodes[job.episode];
         const names = historyTargets(a, e);
         const written = e.chapters.length > 0 && e.chapters.every((c) => c.beats.length > 0 && c.sceneDone >= c.beats.length);
@@ -260,7 +261,8 @@ export function useStoryManager(settings: Settings) {
           if (job.episode !== undefined) await afterEpisode(ctx, job);
 
           const a = ref.current;
-          if (job.episode !== undefined && isAnthology(a) && a.stopOnIssues && n < jobs.length - 1 && hasOpenIssues(a.episodes[job.episode])) {
+          // 止めるのは、まとめて生成するときだけ(修正の採用の後に続ける、以降の話の確認などは止めない)
+          if (job.task.kind === "all" && job.episode !== undefined && isAnthology(a) && a.stopOnIssues && n < jobs.length - 1 && hasOpenIssues(a.episodes[job.episode])) {
             endStage();
             pushLog(`${prefix}に「要確認」の指摘が残っているため、次の話へ進まずに停止しました。確認後に、もう一度生成を始めてください。`);
             break;

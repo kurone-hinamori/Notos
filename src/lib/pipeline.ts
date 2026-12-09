@@ -1,4 +1,4 @@
-import type { Bible, BookPlan, Chapter, CharacterSheet, Concept, Entry, EntryKind, Issue, KakuyomuInfo, Settings, SharedContext, SpeechBracket, Story } from "../types";
+import type { Bible, BookPlan, Chapter, CharacterSheet, Concept, Entry, EntryKind, FixDraft, FixEdit, ImpactReport, Issue, KakuyomuInfo, Settings, SharedContext, SpeechBracket, Story } from "../types";
 import { emptyBible, KAKUYOMU_CATCHCOPY_MAX, KAKUYOMU_FIXED_TAGS, KAKUYOMU_POST_MIN, KAKUYOMU_TAGS_MAX, withFixedTags } from "../types";
 import { chat, chatJson, type ChatMessage } from "./ollama";
 import {
@@ -23,8 +23,17 @@ import {
   kakuyomuPrompt,
   subtitlesPrompt,
   seriesTitlePrompt,
+  fixEditsPrompt,
+  fixPassagePrompt,
+  fixPlanPrompt,
+  fixSuggestPrompt,
+  impactOutlinePrompt,
+  impactPrompt,
+  revisionText,
+  FIX_MODE_LABEL,
   type ConceptRequest,
 } from "./prompts";
+import { applyEdits, bodyKey, findCorrection, strayLatin, keepsLines, locateEdit, modeOf, outlineChanges, applyNotes, sceneOf, sceneOfQuote } from "./correction";
 import { changedTermSentences, decideIssue, dropsMention, overlaps, planJudgement, readVerdicts, termsOf, type IssueDecision, type JudgeTarget, type TermSentence } from "./forbidden";
 import {
   forbiddenJudgeSchema,
@@ -43,6 +52,11 @@ import {
   entriesSchema,
   kakuyomuSchema,
   subtitlesSchema,
+  fixSuggestSchema,
+  fixPlanSchema,
+  fixPassageSchema,
+  impactSchema,
+  impactOutlineSchema,
 } from "./schemas";
 import { normalizeNumbers } from "./numbers";
 import { keepChapter, keepStory } from "./previous";
@@ -87,7 +101,15 @@ export type Task =
   /** 書き終えた場面を書き直す */
   | { kind: "scene"; index: number; scene: number }
   /** scene を指定すると、その場面だけを校閲する */
-  | { kind: "proofread"; index: number | "all"; scene?: number };
+  | { kind: "proofread"; index: number | "all"; scene?: number }
+  /** 連載の話:本文への指摘(id)に合う直し方を提案してもらう */
+  | { kind: "fixSuggest"; id: string }
+  /** 連載の話:本文への指摘(id)に沿った修正案を作る(本文には当てない) */
+  | { kind: "fixDraft"; id: string }
+  /** 連載の話:修正を採用した後に、要約(と共通の設定の経緯)を作り直す */
+  | { kind: "refresh" }
+  /** 連載の話:前の話の修正(source)と食い違う箇所がないかを確認する */
+  | { kind: "impact"; source: ImpactReport["source"] };
 
 function throwIfAborted(ctx: Ctx) {
   if (ctx.signal.aborted) throw new DOMException("中断しました", "AbortError");
@@ -1065,6 +1087,306 @@ async function checkBrackets(ctx: Ctx, ci: number, si?: number): Promise<Issue[]
   return fixed;
 }
 
+// ---------------------------------------------------------------- 本文への指摘(連載)
+
+/** 話の内容を手元の写しだけで読み書きする窓口(修正案を作るとき、採用するまで本文を変えないため) */
+function sandbox(ctx: Ctx, story: Story): Ctx {
+  let s = story;
+  return {
+    ...ctx,
+    get: () => s,
+    update: (m) => {
+      const next = structuredClone(s);
+      m(next);
+      s = next;
+    },
+  };
+}
+
+function correctionOf(ctx: Ctx, id: string) {
+  const c = findCorrection(ctx.get(), id);
+  if (!c) throw new Error("指摘が見つかりません(削除された可能性があります)");
+  return c;
+}
+
+/** 指摘の内容から、直し方をモデルに提案してもらう(利用者が選ぶときの初期値にする) */
+async function stepFixSuggest(ctx: Ctx, id: string) {
+  const c = correctionOf(ctx, id);
+  ctx.stage("直し方を考えています");
+  const n = splitScenes(ctx.get().chapters[0]?.body ?? "").length;
+  let r: { mode?: string; scene?: number; reason?: string } = {};
+  try {
+    r = await chatJson<typeof r>(ctx.settings, {
+      messages: fixSuggestPrompt(ctx.get(), c),
+      schema: fixSuggestSchema,
+      signal: ctx.signal,
+      numPredict: 512,
+      temperature: 0.1,
+    });
+  } catch (e) {
+    if (ctx.signal.aborted) throw e;
+  }
+  const mode = r.mode === "partial" || r.mode === "scene" || r.mode === "episode" ? r.mode : c.quote.trim() ? "partial" : "episode";
+  // 範囲を選んだ指摘は、その場面を書き直す。範囲がなければ、モデルが挙げた場面(なければ最初の場面)
+  const scene = c.scene ?? (typeof r.scene === "number" && r.scene >= 1 && r.scene <= n ? r.scene - 1 : undefined);
+  ctx.update((s) => {
+    const x = findCorrection(s, id);
+    if (x) x.suggested = { mode, scene, reason: (r.reason ?? "").trim() };
+  });
+  ctx.log(`直し方の提案:${FIX_MODE_LABEL[mode]}${mode === "scene" && scene !== undefined ? `(場面${scene + 1})` : ""}${r.reason ? `。${r.reason.trim()}` : ""}`);
+}
+
+/**
+ * 指摘に沿った修正案を作る(本文には当てない)。
+ * まず、あらすじ・構成・設定資料の追記のうち指摘と食い違うものを見直し、修正で正しくなる事実をまとめる。
+ * そのうえで、部分修正は選んだ範囲(範囲がなければ、モデルが挙げた箇所)を置き換え、
+ * 場面・1話の書き直しは、見直した構成と修正の指示で、いつもの執筆と校閲を手元の写しの上で行う(禁止事項・指定のセリフの決まりも同じ)。
+ */
+async function stepFixDraft(ctx: Ctx, id: string) {
+  const c = correctionOf(ctx, id);
+  if (c.state !== "open") throw new Error("この指摘は、すでに対応が終わっています");
+  const mode = modeOf(c);
+  const story = ctx.get();
+  if (!story.chapters[0]?.body.trim()) throw new Error("この話には、まだ本文がありません");
+  const label = FIX_MODE_LABEL[mode];
+
+  ctx.stage(`${label}:構成と設定資料を見直し中`);
+  let raw: { change?: string; synopsis?: string; plan?: string; beats?: string[]; notes?: { name: string; notes: string }[] } = {};
+  try {
+    raw = await chatJson<typeof raw>(ctx.settings, {
+      messages: fixPlanPrompt(story, c, mode),
+      schema: fixPlanSchema,
+      signal: ctx.signal,
+      numPredict: 4096,
+      temperature: 0.2,
+    });
+  } catch (e) {
+    if (ctx.signal.aborted) throw e;
+    ctx.log("構成の見直しに失敗したため、構成は変えずに直します");
+  }
+  const outline = outlineChanges(story, raw);
+  const change = raw.change?.trim() || c.note.trim();
+
+  // 写しの上で、見直した構成と修正の指示を入れて書き直す
+  const draftStory = structuredClone(story);
+  if (outline.synopsis !== undefined) draftStory.synopsis = outline.synopsis;
+  if (outline.plan !== undefined) draftStory.chapters[0].plan = outline.plan;
+  if (outline.beats) draftStory.chapters[0].beats = [...outline.beats];
+  applyNotes(draftStory.bible, outline.notes);
+  draftStory.chapters[0].revision = revisionText(c, change);
+  const sb = sandbox(ctx, draftStory);
+
+  const base = { ...outline, change, createdAt: new Date().toISOString(), baseKey: bodyKey(story.chapters[0].body) };
+  let draft: FixDraft;
+  if (mode === "partial") draft = { ...(await partialDraft(sb, c)), ...base, mode };
+  else if (mode === "scene") {
+    const n = splitScenes(story.chapters[0].body).length;
+    const si = Math.min(Math.max(0, sceneOf(c)), n - 1);
+    ctx.stage(`${label}:場面${si + 1}を書き直し中`);
+    await writeScene(sb, 0, si);
+    await stepProofread(sb, 0, si);
+    const ch = sb.get().chapters[0];
+    draft = { ...base, mode, scene: si, body: ch.body, issues: ch.issues.filter((x) => x.scene === si), sceneProofread: sceneProofreadOf(ch) };
+  } else {
+    sb.update((s) => {
+      const ch = s.chapters[0];
+      ch.body = "";
+      ch.sceneDone = 0;
+      ch.issues = [];
+      ch.proofread = false;
+      delete ch.sceneProofread;
+    });
+    const n = sb.get().chapters[0].beats.length;
+    for (let si = 0; si < n; si++) {
+      throwIfAborted(ctx);
+      ctx.stage(`${label}:場面 ${si + 1}/${n} を執筆中`);
+      await writeScene(sb, 0, si);
+    }
+    if (sb.get().shared?.serial && outline.beats) await stepSubtitles(sb);
+    for (let si = 0; si < n; si++) await stepProofread(sb, 0, si);
+    const ch = sb.get().chapters[0];
+    draft = {
+      ...base,
+      mode,
+      body: ch.body,
+      issues: ch.issues,
+      sceneProofread: sceneProofreadOf(ch),
+      ...(ch.sceneTitles && JSON.stringify(ch.sceneTitles) !== JSON.stringify(story.chapters[0].sceneTitles) ? { sceneTitles: ch.sceneTitles } : {}),
+    };
+  }
+  ctx.update((s) => {
+    const x = findCorrection(s, id);
+    if (x) x.draft = draft;
+  });
+  const skipped = draft.skipped?.length ? `(当てられなかった箇所 ${draft.skipped.length}件)` : "";
+  ctx.log(`${label}の修正案を作りました${skipped}。内容を確かめて、採用するか決めてください`);
+}
+
+/** 部分修正の修正案。範囲を選んだ指摘はその範囲だけを、範囲がなければモデルが挙げた箇所を置き換える */
+async function partialDraft(ctx: Ctx, c: ReturnType<typeof correctionOf>): Promise<Pick<FixDraft, "body" | "edits" | "skipped">> {
+  const story = ctx.get();
+  const body = story.chapters[0].body;
+  const lines = story.lines ?? [];
+  let edits: FixEdit[] = [];
+  if (c.quote.trim()) {
+    const si = c.scene ?? sceneOfQuote(body, c.quote);
+    const scene = splitScenes(body)[si] ?? "";
+    if (si < 0 || locateEdit(scene, c.quote, c.offset) < 0) throw new Error("指摘した範囲が本文の中に見つかりません(本文が変わったか、同じ文がいくつもあります)。範囲を選び直してください。");
+    ctx.stage("部分修正:選んだ範囲を書き直し中");
+    const r = await chatJson<{ replacement?: string }>(ctx.settings, {
+      messages: fixPassagePrompt(story, c, scene, lines.filter((l) => hasLine(c.quote, l)).map(lineQuoted)),
+      schema: fixPassageSchema,
+      signal: ctx.signal,
+      numPredict: Math.round(c.quote.length * 3) + 512,
+      temperature: 0.4,
+    });
+    edits = [{ quote: c.quote, replacement: cleanProse(r.replacement ?? ""), scene: si, problem: c.note.trim() }];
+  } else {
+    ctx.stage("部分修正:直す箇所を探しています");
+    const r = await chatJson<{ issues?: { quote: string; problem: string; replacement: string }[] }>(ctx.settings, {
+      messages: fixEditsPrompt(story, c),
+      schema: issuesSchema,
+      signal: ctx.signal,
+      numPredict: 4096,
+      temperature: 0.2,
+    });
+    edits = (r.issues ?? [])
+      .filter((x) => x.quote?.trim())
+      .map((x) => ({ quote: x.quote.trim(), replacement: cleanProse(x.replacement ?? ""), problem: x.problem?.trim() ?? "", scene: sceneOfQuote(body, x.quote.trim()) }));
+  }
+  const result = applyEdits(body, edits, lines, c.quote.trim() ? c.offset : undefined);
+  // 禁止事項:置き換えで禁じた行為を書き込むもの、判定できないものは当てない。
+  // 校閲と同じく、禁じた行為ではない言及(棚の唐辛子など)を消す置き換えも当てない
+  const scenes = splitScenes(body);
+  const after = splitScenes(result.body);
+  const bad = new Set<number>();
+  for (let si = 0; si < after.length; si++) {
+    if (after[si] === scenes[si]) continue;
+    if (!(await rewriteKeepsForbidden(ctx, 0, scenes[si] ?? "", after[si], true))) bad.add(si);
+  }
+  if (!bad.size) return { body: result.body, edits: result.applied, skipped: result.skipped };
+  const keep = result.applied.filter((e) => !bad.has(e.scene));
+  const again = applyEdits(body, keep, lines, c.quote.trim() ? c.offset : undefined);
+  const dropped = result.applied.filter((e) => bad.has(e.scene)).map((edit) => ({ edit, reason: "禁止事項に当たる・当たるか判定できない、または禁止事項の行為ではない記述を消してしまいます" }));
+  return { body: again.body, edits: again.applied, skipped: [...result.skipped, ...again.skipped, ...dropped] };
+}
+
+/** 修正を採用した後に、要約を書き直した本文で作り直す(共通の設定の経緯は、実行する側で作り直す) */
+async function stepRefresh(ctx: Ctx) {
+  const ch = ctx.get().chapters[0];
+  if (!ch?.body.trim()) return;
+  ctx.stage("要約を作り直し中");
+  await stepDigest(ctx, 0);
+  ctx.log("要約を作り直しました");
+}
+
+/**
+ * 前の話の修正(source)と、この話の本文・あらすじ・構成・設定資料の追記が食い違っていないかを確認する。
+ * 結果は話の impact に残し、当てるかどうかは利用者が決める(自動では当てない)。
+ */
+async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
+  const story = ctx.get();
+  const scenes = splitScenes(story.chapters[0]?.body ?? "");
+  const lines = story.lines ?? [];
+  const items: ImpactReport["items"] = [];
+  const reasons: string[] = [];
+  // 確認できなかった場面(0始まり)。失敗を「食い違いなし」と取り違えないよう、結果に残す
+  const failedScenes: number[] = [];
+  // 置き換えでは直せない(修正案がない)食い違いの数
+  let unfixable = 0;
+  let rewrite = false;
+  for (let si = 0; si < scenes.length; si++) {
+    throwIfAborted(ctx);
+    ctx.stage(`前の話の修正との食い違いを確認中(場面 ${si + 1}/${scenes.length})`);
+    let r: { issues?: { quote: string; problem: string; replacement: string }[]; rewrite?: boolean; reason?: string } = {};
+    try {
+      r = await chatJson<typeof r>(ctx.settings, {
+        messages: impactPrompt(ctx.get(), si, source),
+        schema: impactSchema,
+        signal: ctx.signal,
+        numPredict: 3000,
+        temperature: 0.1,
+      });
+    } catch (e) {
+      if (ctx.signal.aborted) throw e;
+      failedScenes.push(si);
+      ctx.log(`場面${si + 1}を確認できませんでした`);
+      continue;
+    }
+    const raw = (r.issues ?? []).filter((x) => x.quote?.trim() && x.problem?.trim());
+    // 修正案が禁止事項に当たらないかは、校閲と同じ判定を使う
+    const verdict = await judgeConsistency(ctx, 0, si, raw);
+    const scene = scenes[si];
+    raw.forEach((x, k) => {
+      const quote = x.quote.trim();
+      const replacement = cleanProse(x.replacement ?? "");
+      const d = verdict.decide(k);
+      const at = locateEdit(scene, quote);
+      const next = at >= 0 && replacement ? scene.slice(0, at) + replacement + scene.slice(at + quote.length) : scene;
+      const note =
+        d.kind === "breaks"
+          ? `修正案が禁止事項「${d.item}」に当たるため、修正案を取り消しました`
+          : d.kind === "unsure"
+            ? "修正案が禁止事項に当たるか判定できなかったため、当てません"
+            : d.kind === "mention"
+              ? "禁止事項の行為ではない記述を消す修正案なので、当てません"
+            : at < 0
+              ? "該当箇所が本文の中で1箇所に決まりません"
+              : !replacement
+                ? "置き換えでは直せません"
+                : strayLatin(scene, replacement)
+                  ? "修正案に、本文にない英字が混じっているため当てません"
+                  : !keepsLines(scene, next, lines)
+                    ? "指定のセリフが消えてしまうため、当てません"
+                    : undefined;
+      if (!replacement) unfixable++;
+      items.push({ quote, problem: x.problem.trim(), replacement: d.kind === "breaks" ? "" : replacement, scene: si, auto: !note, ...(note ? { note } : {}) });
+    });
+    if (r.rewrite) rewrite = true;
+    if (raw.length || r.rewrite) reasons.push(`場面${si + 1}:${(r.reason ?? "").trim() || `${raw.length}件の食い違い`}`);
+  }
+
+  ctx.stage("あらすじ・構成・設定資料を確認中");
+  let outline: ImpactReport["outline"];
+  let outlineFailed = false;
+  try {
+    const o = await chatJson<{ conflict?: boolean; reason?: string; synopsis?: string; plan?: string; beats?: string[]; notes?: { name: string; notes: string }[] }>(ctx.settings, {
+      messages: impactOutlinePrompt(ctx.get(), source),
+      schema: impactOutlineSchema,
+      signal: ctx.signal,
+      numPredict: 4096,
+      temperature: 0.1,
+    });
+    const changes = o.conflict ? outlineChanges(ctx.get(), o) : {};
+    if (Object.keys(changes).length) outline = { ...changes, reason: (o.reason ?? "").trim() };
+  } catch (e) {
+    if (ctx.signal.aborted) throw e;
+    outlineFailed = true;
+    ctx.log("あらすじ・構成・設定資料を確認できませんでした");
+  }
+  // 置き換えでは直せない食い違いが多いときも、書き直しをすすめる(当てない理由が禁止事項や位置のものは数えない)
+  const failed = failedScenes.length || outlineFailed ? { scenes: failedScenes, outline: outlineFailed } : undefined;
+  const report: ImpactReport = {
+    source,
+    checkedAt: new Date().toISOString(),
+    items,
+    rewrite: rewrite || unfixable >= 3,
+    reason: reasons.join(" / "),
+    ...(outline ? { outline } : {}),
+    ...(failed ? { failed } : {}),
+  };
+  ctx.update((s) => void (s.impact = report));
+  const found = items.length || outline;
+  const missing = failed
+    ? `確認できなかったところがあります(${[...failedScenes.map((si) => `場面${si + 1}`), ...(outlineFailed ? ["あらすじ・構成・設定資料"] : [])].join("、")})。もう一度確認してください`
+    : "";
+  ctx.log(
+    found
+      ? `前の話の修正と食い違う箇所:本文 ${items.length}件${outline ? "、あらすじ・構成の更新案あり" : ""}${report.rewrite ? "(書き直しをすすめます)" : ""}${missing ? `。${missing}` : ""}`
+      : missing || "前の話の修正と食い違う箇所は見つかりませんでした",
+  );
+}
+
 // ---------------------------------------------------------------- 実行
 
 /** 書き直した場面と、その1つ前を入れ替える(もう一度呼ぶと元に戻る) */
@@ -1152,6 +1474,18 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
       for (const i of indices) await proofreadChapter(ctx, i, false);
       return;
     }
+    case "fixSuggest":
+      await stepFixSuggest(ctx, task.id);
+      return;
+    case "fixDraft":
+      await stepFixDraft(ctx, task.id);
+      return;
+    case "refresh":
+      await stepRefresh(ctx);
+      return;
+    case "impact":
+      await stepImpact(ctx, task.source);
+      return;
     case "all": {
       ctx.update((s) => {
         s.status = "producing";

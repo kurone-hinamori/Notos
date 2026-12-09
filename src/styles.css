@@ -281,3 +281,15 @@ details > summary .small { margin-left: 8px; }
   button.link, .chip button { min-height: 0; }
   input[type="checkbox"] { width: 20px; height: 20px; flex-shrink: 0; }
 }
+
+/* 本文への指摘 */
+.correction { gap: 8px; }
+.draft { border: 1px dashed var(--strong); border-radius: var(--radius); padding: 10px; gap: 8px; }
+.draft-compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 6px; }
+.draft-compare .prose { font-family: "Yu Mincho", "游明朝", serif; font-size: 13px; max-height: 420px; overflow: auto; }
+.change { border-left: 2px solid var(--line); padding-left: 8px; margin: 6px 0; }
+.impact { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.impact-items { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+@media (max-width: 760px) {
+  .draft-compare { grid-template-columns: minmax(0, 1fr); }
+}

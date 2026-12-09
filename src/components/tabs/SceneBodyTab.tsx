@@ -7,6 +7,7 @@ import { countChars, splitScenes } from "../../lib/text";
 import { keepPlace, readPlace } from "../../lib/place";
 import { isWeb } from "../../lib/platform";
 import { IssueList, isOpenIssue, selectInTextarea } from "./IssueList";
+import { CorrectionPanel, type CorrectionControl, type Selection } from "./CorrectionPanel";
 
 /** 指摘がどの場面のものか。場面ごとに校閲する前の指摘は、引用の場所から決める(見つからなければ -1) */
 function sceneOfIssue(it: Issue, scenes: string[]): number {
@@ -29,6 +30,8 @@ export function SceneBodyTab(props: {
   nextEpisode?: boolean;
   /** 個人ではない話し手の括弧の決まりがある */
   hasSpeechRules?: boolean;
+  /** カクヨム連載:本文への指摘と、以降の話の確認 */
+  correction?: CorrectionControl;
 }) {
   const { story, mutate, running, serial } = props;
   const ci = 0;
@@ -59,6 +62,28 @@ export function SceneBodyTab(props: {
   }, [si]);
 
   const editor = useRef<HTMLTextAreaElement>(null);
+  const article = useRef<HTMLElement>(null);
+  // 本文への指摘に使う、本文で選んだ範囲
+  const [selection, setSelection] = useState<Selection | null>(null);
+  useEffect(() => setSelection(null), [si, story.id]);
+  const pick = (raw: string, offset?: number) => {
+    const t = raw.replace(/\r/g, "").replace(/\n\s*\n/g, "\n").trim();
+    if (!t) return;
+    const at = offset !== undefined && text.slice(offset, offset + t.length) === t ? offset : text.indexOf(t);
+    if (at >= 0) setSelection({ text: t, scene: si, offset: at });
+  };
+  // 読む表示で選んだ範囲(ブラウザーでは、指でなぞって選ぶ)
+  useEffect(() => {
+    if (!props.correction) return;
+    const onChange = () => {
+      const sel = document.getSelection();
+      const node = sel?.anchorNode;
+      if (!sel || sel.isCollapsed || !node || !article.current?.contains(node)) return;
+      pick(sel.toString());
+    };
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  });
   const [notice, setNotice] = useState("");
   useEffect(() => setNotice(""), [si]);
   const [seek, setSeek] = useState("");
@@ -201,7 +226,7 @@ export function SceneBodyTab(props: {
         )}
         {reading && written ? (
           <>
-            <article className="reader">
+            <article className="reader" ref={article}>
               {text.split("\n").map((line, i) => (
                 <p key={i}>{line}</p>
               ))}
@@ -224,11 +249,27 @@ export function SceneBodyTab(props: {
           disabled={!written}
           placeholder="(この場面はまだ執筆していません。「制作」タブから執筆を進めてください)"
           onChange={(e) => edit(e.target.value)}
+          onSelect={(e) => {
+            const ta = e.currentTarget;
+            if (props.correction && ta.selectionEnd > ta.selectionStart) pick(ta.value.slice(ta.selectionStart, ta.selectionEnd), ta.selectionStart);
+          }}
         />
         )}
         <small className="muted">
           {countChars(draft).toLocaleString()}字。{!reading && "手動で編集した内容は自動保存されます(場面の中に空行は入れられません)。"}
         </small>
+
+        {props.correction && written && (
+          <CorrectionPanel
+            story={story}
+            mutate={mutate}
+            running={running}
+            selection={selection}
+            onClearSelection={() => setSelection(null)}
+            control={props.correction}
+            serial={serial}
+          />
+        )}
 
         <IssueList
           title="この場面の整合性チェックの指摘"

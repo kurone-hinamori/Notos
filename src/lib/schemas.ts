@@ -105,3 +105,40 @@ export const bracketCheckSchema = (speakers: string[]): Schema =>
 export const forbiddenJudgeSchema = obj({
   results: arr(obj({ id: { type: "integer" }, violates: { type: "boolean" }, item: str, reason: str })),
 });
+
+// ---------------------------------------------------------------- 本文への指摘
+
+const fixMode: Schema = { type: "string", enum: ["partial", "scene", "episode"] };
+const noteFix = obj({ name: str, notes: str });
+
+/** 指摘に合う直し方の提案。scene は書き直す場面の番号(1始まり。決められなければ0) */
+export const fixSuggestSchema = obj({ mode: fixMode, scene: { type: "integer" }, reason: str });
+
+/** 指摘にあわせた、あらすじ・構成・設定資料の見直し */
+export const fixPlanSchema = obj({
+  change: str,
+  synopsis: str,
+  plan: str,
+  beats: arr(str),
+  notes: arr(noteFix),
+});
+
+/** 選んだ範囲の書き直し */
+export const fixPassageSchema = obj({ replacement: str });
+
+/** 前の話の修正と食い違う箇所 */
+export const impactSchema = obj({
+  issues: arr(obj({ quote: str, problem: str, replacement: str })),
+  rewrite: { type: "boolean" },
+  reason: str,
+});
+
+/** 前の話の修正と、あらすじ・構成・設定資料の食い違い */
+export const impactOutlineSchema = obj({
+  conflict: { type: "boolean" },
+  reason: str,
+  synopsis: str,
+  plan: str,
+  beats: arr(str),
+  notes: arr(noteFix),
+});
