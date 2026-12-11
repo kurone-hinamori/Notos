@@ -261,7 +261,7 @@ export interface Story {
   /** 前の話の修正の影響を確認した結果(最後に確認したもの) */
   impact?: ImpactReport;
   /** 構成や話を作り直す前の内容(1つ前だけ) */
-  previous?: Pick<Story, "title" | "tagline" | "genre" | "synopsis" | "characters" | "bible" | "chapters" | "status">;
+  previous?: Pick<Story, "title" | "tagline" | "genre" | "synopsis" | "characters" | "bible" | "chapters" | "status" | "corrections" | "impact">;
 }
 
 /** 短編集の共通の登場人物。話をまたいで同一人物として扱う。 */

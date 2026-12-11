@@ -10,6 +10,8 @@ import {
   adoptInSeries,
   impactClean,
   impactFailures,
+  impactIsStale,
+  settleImpacts,
   partialWarning,
   revertInSeries,
   draftIsStale,
@@ -388,6 +390,22 @@ function ImpactCard({ index, episode: e, control, running, here }: { index: numb
   const nothing = !r.items.length && !r.outline;
   const missing = impactFailures(r, (si) => `${si + 1}回目`);
   const from = a.episodes.findIndex((x) => x.id === r.source.episodeId);
+
+  // 元になった修正の話を作り直した・修正を元に戻したなどで、もう当てはまらない確認の結果(以前のデータに残っていたもの)
+  if (impactIsStale(a, r)) {
+    return (
+      <div className="impact">
+        <div className="row wrap between">
+          <span className="muted small-text">
+            「{r.source.title}」の修正による確認結果は、元になった修正がなくなった(話を作り直した・修正を元に戻したなど)ため、使えません。
+          </span>
+          <button className="small" disabled={running} onClick={() => control.mutateAnthology((d) => void settleImpacts(d))}>
+            片付ける
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="impact">

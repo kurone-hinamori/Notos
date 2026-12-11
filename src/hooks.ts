@@ -5,6 +5,7 @@ import { deleteStory, isUndecided, loadStory, saveStory } from "./lib/storage";
 import { pullConcept, runTask, summarizeCastChanges, type Ctx, type Task } from "./lib/pipeline";
 import type { ConceptRequest } from "./lib/prompts";
 import { runAssist, type AssistRun, type AssistTask } from "./lib/assist";
+import { settleImpacts } from "./lib/correction";
 import { applyConcept, conceptRequestFor, hasOpenIssues, historyTargets, isSeries, recordHistory, sharedContextFor } from "./lib/anthology";
 
 export interface RunState {
@@ -258,6 +259,10 @@ export function useStoryManager(settings: Settings) {
             });
           }
           if (!job.historyOnly) await runTask(ctx, job.task);
+          // 構成・本文を丸ごと作り直したら、その話の修正をもとにした後の話の確認の結果は当てはまらなくなる
+          if (job.episode !== undefined && (job.task.kind === "outline" || job.task.kind === "chapter") && isAnthology(ref.current)) {
+            mutate((d) => void settleImpacts(d as Anthology));
+          }
           if (job.episode !== undefined) await afterEpisode(ctx, job);
 
           const a = ref.current;

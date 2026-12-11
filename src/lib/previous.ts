@@ -2,8 +2,11 @@ import type { Chapter, Story } from "../types";
 
 /** 章の中身のうち、書き直すと変わるもの */
 const CHAPTER_KEYS = ["body", "sceneDone", "digest", "proofread", "sceneProofread", "issues"] as const;
-/** 話(物語)の中身のうち、作り直すと変わるもの */
-const STORY_KEYS = ["title", "tagline", "genre", "synopsis", "characters", "bible", "chapters", "status"] as const;
+/**
+ * 話(物語)の中身のうち、作り直すと変わるもの。
+ * 本文への指摘(corrections)と影響の確認の結果(impact)は、その本文に対するものなので、本文と一緒に残し、一緒に入れ替える。
+ */
+const STORY_KEYS = ["title", "tagline", "genre", "synopsis", "characters", "bible", "chapters", "status", "corrections", "impact"] as const;
 
 const pick = <T extends object, K extends keyof T>(x: T, keys: readonly K[]): Pick<T, K> =>
   structuredClone(Object.fromEntries(keys.map((k) => [k, x[k]])) as Pick<T, K>);
