@@ -25,8 +25,11 @@ import {
   modeOf,
   outlineChanges,
   revertCorrection,
+  impactIsStale,
+  settleImpacts,
 } from "../src/lib/correction.ts";
-import { recordHistory } from "../src/lib/anthology.ts";
+import { recordHistory, resetEpisode } from "../src/lib/anthology.ts";
+import { swapStory } from "../src/lib/previous.ts";
 
 // ---------------------------------------------------------------- モデルの代わり
 
@@ -630,4 +633,112 @@ test("確認できなかったところが残っていれば、部分修正を�
   const w = partialWarning({ ...base, failed: { scenes: [0, 2], outline: false } }, unit);
   assert.ok(w.includes("確認できなかったところがあります(1回目、3回目)"));
   assert.match(partialWarning({ ...base, failed: { scenes: [], outline: true } }, unit), /あらすじ・構成・設定資料/);
+});
+
+// ---------------------------------------------------------------- 話を作り直したとき(ガチャからやり直す・構成から作り直す)
+
+/** 3話を直して採用し、4話の確認で「書き直す」を選んだ(まだ採用していない)ところまで進めた連載 */
+function correctedSeries() {
+  const ep3 = episode("e3", 2, "旅立ち", "旅立つ。", EP3);
+  const ep4 = episode("e4", 3, "峠", "峠を越える。", EP4);
+  const ep5 = episode("e5", 4, "港", "港に着く。", ["港は静かだった。", "船が出た。"]);
+  const a = {
+    version: 1,
+    kind: "anthology",
+    id: "a",
+    createdAt: "",
+    updatedAt: "",
+    title: "",
+    keywords: [],
+    note: "",
+    author: "",
+    plan: { scenes: 2, charsPerScene: 60 },
+    episodes: [ep3, ep4, ep5],
+    format: "kakuyomu",
+  } as Anthology;
+  const fixed = addCorrection(ep3, { note: "サイゼは同行しない", quote: SAIZE_JOINS, scene: 1 });
+  fixed.draft = { mode: "partial", body: EP3.join("\n\n").replace(SAIZE_JOINS, "サイゼは村に残り、レオンを見送った。"), change: "サイゼは村に残った", createdAt: "" };
+  adoptInSeries(a, 0, (s) => void adoptDraft(s, fixed.id));
+  // 採用していない指摘・取り消した指摘も残っている
+  addCorrection(ep3, { note: "まだ直していない指摘", quote: "" }).draft = { mode: "episode", body: "案", change: "", createdAt: "" };
+  addCorrection(ep3, { note: "取り消した指摘", quote: "" }).state = "cancelled";
+  const source = impactSourceOf(ep3, fixed);
+  ep4.impact = {
+    source,
+    checkedAt: "",
+    items: [{ quote: "サイゼが指先に火を灯し", problem: "同行していない", replacement: "", scene: 0, auto: false }],
+    rewrite: true,
+    reason: "",
+  };
+  const rewrite = impactRewriteCorrection(ep4)!;
+  ep5.impact = { source, checkedAt: "", items: [], rewrite: false, reason: "" };
+  return { a, ep3, ep4, ep5, fixed, rewrite };
+}
+
+test("ガチャからやり直すと、その話の指摘・修正案・確認の結果と、それをもとにした後の話の確認の結果が残らない", () => {
+  const { a, fixed, rewrite } = correctedSeries();
+  // 3話にも、さらに前の話の修正による確認の結果が付いていた
+  a.episodes[0].impact = { source: { episodeId: "e2", correctionId: "x", title: "前", change: "" }, checkedAt: "", items: [], rewrite: false, reason: "" };
+  assert.equal(impactIsStale(a, a.episodes[1].impact!), false);
+
+  // AnthologyDetail の「ガチャからやり直す」と同じ書き換え
+  resetEpisode(a.episodes[0], true);
+  settleImpacts(a);
+
+  const [ep3, ep4, ep5] = a.episodes;
+  assert.equal(ep3.corrections, undefined);
+  assert.equal(ep3.impact, undefined);
+  assert.equal(ep3.chapters.length, 0);
+  // 3話の修正をもとにした確認の結果は片付け、そこから始めた書き直しの指摘(採用前)は取り消す
+  assert.equal(ep4.impact, undefined);
+  assert.equal(ep5.impact, undefined);
+  assert.equal(ep4.corrections!.find((c) => c.id === rewrite)!.state, "cancelled");
+  assert.equal(ep4.corrections!.find((c) => c.id === rewrite)!.draft, undefined);
+  // 作り直す前の内容は、本文と一緒に「1つ前」に残り、入れ替えれば戻せる(その本文に対する「この修正の前に戻す」も使える)
+  assert.equal(ep3.previous?.corrections?.length, 3);
+  swapStory(ep3);
+  assert.match(ep3.chapters[0].body, /サイゼは村に残り/);
+  assert.equal(findApplied(ep3)?.id, fixed.id);
+  assert.ok(revertCorrection(ep3, fixed.id));
+  assert.equal(ep3.chapters[0].body, EP3.join("\n\n"));
+});
+
+const findApplied = (s: Story) => s.corrections?.find((c) => c.state === "applied");
+
+test("後の話の修正のもとになった修正を元に戻すと、その確認の結果はもう当てはまらないものとして片付ける", () => {
+  const { a, fixed } = correctedSeries();
+  revertInSeries(a, 0, fixed.id);
+  assert.equal(impactIsStale(a, a.episodes[1].impact!), true);
+  settleImpacts(a);
+  assert.equal(a.episodes[1].impact, undefined);
+  assert.equal(a.episodes[2].impact, undefined);
+  // 戻した話の指摘の履歴は、今の本文に対するものなので残す
+  assert.equal(a.episodes[0].corrections!.find((c) => c.id === fixed.id)!.state, "reverted");
+});
+
+test("この話以降を作り直す(構成から)と、作り直した話すべての指摘と確認の結果が残らない", () => {
+  const { a } = correctedSeries();
+  a.episodes.forEach((e) => resetEpisode(e, false));
+  settleImpacts(a);
+  for (const e of a.episodes) {
+    assert.equal(e.corrections, undefined);
+    assert.equal(e.impact, undefined);
+  }
+});
+
+test("構成を作り直す(本文を丸ごと作り直す)と、その話の指摘と確認の結果が残らない", async () => {
+  const { a } = correctedSeries();
+  commonReplies();
+  on("章構成を設計", () => ({ chapters: [{ title: "旅立ち", plan: "ひとりで旅立つ", beats: ["支度", "出発"] }] }));
+  const ctx = ctxOf(a.episodes[0]);
+  await runTask(ctx, { kind: "outline" });
+  const ep3 = ctx.get();
+  assert.equal(ep3.corrections, undefined);
+  assert.equal(ep3.impact, undefined);
+  assert.equal(ep3.chapters[0].body, "");
+  assert.equal(ep3.previous?.corrections?.length, 3);
+  // 連載に戻すと、3話の修正をもとにした後の話の確認の結果も片付く(アプリでは作業の後に行う)
+  a.episodes[0] = ep3;
+  settleImpacts(a);
+  assert.equal(a.episodes[1].impact, undefined);
 });

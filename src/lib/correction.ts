@@ -322,15 +322,49 @@ export function applyImpactOutline(s: Story): boolean {
   return true;
 }
 
-/** 話を作り直すときは、対応中の指摘と影響の確認の結果を片付ける(本文が変わり、当てはまらなくなるため) */
+/**
+ * 話の本文を丸ごと作り直すときは、その話の指摘・修正案・影響の確認の結果を片付ける。
+ * 指摘の範囲や修正案は古い本文に対するもので、「この修正の前に戻す」の控えを今の本文に当てると、作り直した本文が消えてしまうため。
+ * (作り直す前の内容は、keepStory で「1つ前」と一緒に残すので、「1つ前と入れ替える」で戻せる)
+ */
 export function clearCorrections(s: Story) {
+  delete s.corrections;
   delete s.impact;
-  for (const c of s.corrections ?? []) {
-    if (c.state === "open") {
-      c.state = "cancelled";
-      delete c.draft;
+}
+
+/**
+ * 影響の確認の結果が、もう当てはまらないか。
+ * 元になった修正の話がない・作り直して修正がなくなった・その修正を元に戻した、のいずれか。
+ */
+export const impactIsStale = (a: Anthology, r: ImpactReport) => !sourceLive(a, r.source);
+
+/** 前の話の修正が、まだ採用されたままか */
+function sourceLive(a: Anthology, o: { episodeId: string; correctionId: string }): boolean {
+  const from = a.episodes.find((e) => e.id === o.episodeId);
+  return !!from && findCorrection(from, o.correctionId)?.state === "applied";
+}
+
+/**
+ * 連載のほかの話に残っている、もう当てはまらない影響の確認の結果を片付ける。
+ * その確認から始めて、まだ採用していない指摘(書き直しの依頼など)も取り消す。
+ * 採用済みの修正は、その話の本文に当たっているので残す(その話の「この修正の前に戻す」で戻せる)。
+ * 片付けた話の数を返す。
+ */
+export function settleImpacts(a: Anthology): number {
+  let n = 0;
+  for (const e of a.episodes) {
+    if (e.impact && !sourceLive(a, e.impact.source)) {
+      delete e.impact;
+      n++;
+    }
+    for (const c of e.corrections ?? []) {
+      if (c.state === "open" && c.origin && !sourceLive(a, c.origin)) {
+        c.state = "cancelled";
+        delete c.draft;
+      }
     }
   }
+  return n;
 }
 
 /**

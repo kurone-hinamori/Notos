@@ -33,7 +33,7 @@ import {
   FIX_MODE_LABEL,
   type ConceptRequest,
 } from "./prompts";
-import { applyEdits, bodyKey, findCorrection, strayLatin, keepsLines, locateEdit, modeOf, outlineChanges, applyNotes, sceneOf, sceneOfQuote } from "./correction";
+import { applyEdits, bodyKey, clearCorrections, findCorrection, strayLatin, keepsLines, locateEdit, modeOf, outlineChanges, applyNotes, sceneOf, sceneOfQuote } from "./correction";
 import { changedTermSentences, decideIssue, dropsMention, overlaps, planJudgement, readVerdicts, termsOf, type IssueDecision, type JudgeTarget, type TermSentence } from "./forbidden";
 import {
   forbiddenJudgeSchema,
@@ -282,6 +282,8 @@ async function stepOutline(ctx: Ctx) {
   if (!chapters.length) throw new Error("章構成を生成できませんでした");
   ctx.update((s) => {
     keepStory(s);
+    // 本文を丸ごと作り直すので、古い本文への指摘・修正案・影響の確認の結果は片付ける(「1つ前」には残る)
+    clearCorrections(s);
     s.chapters = chapters.map<Chapter>((c) => ({
       title: c.title.trim(),
       plan: c.plan.trim(),
@@ -1445,6 +1447,8 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
       ctx.update((s) => {
         keepChapter(s.chapters[task.index]);
         resetChapter(s.chapters[task.index]);
+        // 連載の話(1章だけ)では、章の書き直しは本文を丸ごと作り直すことなので、古い本文への指摘も片付ける
+        if (s.chapters.length === 1) clearCorrections(s);
       });
       await stepChapter(ctx, task.index);
       return;

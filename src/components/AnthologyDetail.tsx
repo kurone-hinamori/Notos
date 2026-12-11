@@ -33,6 +33,7 @@ import {
   toShared,
   toSharedEntry,
 } from "../lib/anthology";
+import { settleImpacts } from "../lib/correction";
 import { SharedEntriesEditor } from "./SharedEntriesEditor";
 import { KakuyomuPosts } from "./Kakuyomu";
 import { parseLines, sameName } from "../lib/text";
@@ -132,10 +133,20 @@ export function AnthologyDetail(props: {
   const updateGacha = (id: string) => (fn: (s: GachaState) => GachaState) =>
     setGachas((g) => ({ ...g, [id]: fn(g[id] ?? initialFor(a.episodes.find((e) => e.id === id))) }));
 
+  /**
+   * 連載全体を書き換える。書き換えた後に、もう当てはまらない影響の確認の結果(元になった修正の話を作り直した・
+   * 修正を元に戻した・1つ前と入れ替えたなど)を片付ける。
+   */
+  const mutateSeries = (m: (d: Anthology) => void) =>
+    mutate((d) => {
+      m(d);
+      settleImpacts(d);
+    });
+
   const mutateEpisode =
     (i: number): Mutate =>
     (m) =>
-      mutate((d) => m(d.episodes[i]));
+      mutateSeries((d) => m(d.episodes[i]));
 
   const addEpisode = () => {
     mutate((d) => void d.episodes.push(createEpisode(d)));
@@ -145,7 +156,7 @@ export function AnthologyDetail(props: {
   const removeEpisode = (i: number) => {
     const e = a.episodes[i];
     if (!window.confirm(`第${i + 1}話${e.title ? `「${e.title}」` : ""}を削除します。元に戻せません。よろしいですか?`)) return;
-    mutate((d) => void d.episodes.splice(i, 1));
+    mutateSeries((d) => void d.episodes.splice(i, 1));
     setSelected(Math.max(0, Math.min(i, a.episodes.length - 2)));
   };
 
@@ -159,7 +170,8 @@ export function AnthologyDetail(props: {
       [e.id]: initialGacha(e.keywords, e.note ?? "", { title: e.plannedTitle, lines: e.lines, forbidden: e.forbidden }),
     }));
     props.gacha.reset([e.id], [{ concept: conceptOf(e), keywords: [...e.keywords], note: e.note ?? "", lines: e.lines ?? [], forbidden: e.forbidden, origin: true }]);
-    mutate((d) => {
+    // 本文を作り直すので、この話の指摘・修正案・影響の確認の結果と、この話の修正をもとにした後の話の確認の結果も片付ける
+    mutateSeries((d) => {
       resetEpisode(d.episodes[i], true);
       clearHistory(d, [e.id]);
     });
@@ -176,7 +188,7 @@ export function AnthologyDetail(props: {
     const ids = a.episodes.slice(i).map((e) => e.id);
     setGachas((g) => Object.fromEntries(Object.entries(g).filter(([id]) => !ids.includes(id))));
     props.gacha.reset(ids, []);
-    mutate((d) => {
+    mutateSeries((d) => {
       d.episodes.slice(i).forEach((e) => resetEpisode(e, concept));
       clearHistory(d, ids);
     });
@@ -384,7 +396,7 @@ export function AnthologyDetail(props: {
                         index,
                         execute: props.execute,
                         mutateEpisode,
-                        mutateAnthology: mutate,
+                        mutateAnthology: mutateSeries,
                         onOpen: (i) => {
                           setSelected(i);
                           document.querySelector(".main")?.scrollTo({ top: 0 });
