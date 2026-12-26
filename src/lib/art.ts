@@ -190,7 +190,11 @@ const sheetOf = (art: ArtSet, name: string) => art.items.find((x) => x.kind === 
 const MAX_REFERENCES = 4;
 
 /** シートの画像を参照するか。表紙は参照しないのが既定(参照すると明るく白っぽい絵柄になり、ディスプレイに顔が映り込むことがあった) */
-export const usesReference = (item: ArtItem) => item.kind !== "sheet" && !(item.noReference ?? item.kind === "cover");
+/**
+ * キャラクターシートの画像を参照するか。参照に使う MOSS-Image の LoRA はライセンスが確認できていない
+ * (作った本は販売するので)ため、どの画像も、選んだときだけ参照する
+ */
+export const usesReference = (item: ArtItem) => item.kind !== "sheet" && item.noReference === false;
 
 /** 描く人物。選んだ人物に、枠に置いた人物を足す */
 export const drawnCharacters = (item: ArtItem) => {

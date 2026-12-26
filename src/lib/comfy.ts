@@ -224,6 +224,8 @@ export interface ImageRequest {
   baseNegative?: string;
   /** 参照する画像 */
   references?: { name: string; bytes: Uint8Array }[];
+  /** 仕上がりの大きさにする方法(MOSS-Image で拡大するとき)。未設定は model */
+  upscale?: "model" | "refine" | "plain";
   /** 描き直す元の画像と、描き直す範囲。範囲の外は元の画像のまま残す */
   redraw?: { name: string; bytes: Uint8Array; boxes: Box1000[] };
 }
@@ -324,7 +326,9 @@ function mossGraph(m: ComfyModels, r: ImageRequest): { g: Graph; image: [string,
   }
   let image: [string, number] = ["decode", 0];
   if (r.final && (r.final[0] !== r.width || r.final[1] !== r.height)) {
-    if (m.upscale && (r.final[0] > r.width || r.final[1] > r.height)) {
+    const larger = r.final[0] > r.width || r.final[1] > r.height;
+    const mode = r.upscale ?? "model";
+    if (m.upscale && larger && mode !== "plain") {
       g.upscaler = { class_type: "UpscaleModelLoader", inputs: { model_name: m.upscale } };
       g.upscaled = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["upscaler", 0], image } };
       image = ["upscaled", 0];
@@ -332,9 +336,19 @@ function mossGraph(m: ComfyModels, r: ImageRequest): { g: Graph; image: [string,
     // 4倍に拡大した大きな画像を lanczos で縮めると、GPU のメモリを10GBほど余計に使った。縮めるときは area にする
     g.scale = { class_type: "ImageScale", inputs: { image, upscale_method: g.upscaled ? "area" : "lanczos", width: r.final[0], height: r.final[1], crop: "center" } };
     image = ["scale", 0];
+    if (larger && mode === "refine") {
+      // 広げた絵を元に、MOSS-Image で仕上がりの大きさのまま細部を描き直す(構図は変えないよう、少しだけ描き直す)
+      g.refineEnc = { class_type: "VAEEncode", inputs: { pixels: image, vae: ["vae", 0] } };
+      g.refine = { class_type: "KSampler", inputs: { ...g.sampler.inputs, latent_image: ["refineEnc", 0], denoise: REFINE_DENOISE } };
+      g.refineDecode = { class_type: "VAEDecode", inputs: { samples: ["refine", 0], vae: ["vae", 0] } };
+      image = ["refineDecode", 0];
+    }
   }
   return { g, image };
 }
+
+/** 描き直しの強さ。大きいほど細部が増えるが、構図や顔が変わりやすい */
+export const REFINE_DENOISE = 0.35;
 
 /** MiniMax-H3-Image は 4MP より小さいと崩れる(公式の注意)ので、仕上がりの縦横比のまま約4MPで描く */
 export function h3Size(w: number, h: number): [number, number] {

@@ -315,6 +315,7 @@ function ArtItemCard(props: {
             references,
             negative: artNegative(current),
             baseNegative: art.negative,
+            upscale: settings.imageUpscale,
             redraw: redraw && { name: `notos_redraw_${redraw.file}.png`, bytes: await loadArt(docId, redraw.file), boxes: redraw.boxes },
           }, signal, (t) => stage(prefix + t));
         const bytes = k.mono ? await toGrayscale(png) : png;
@@ -543,7 +544,7 @@ function ArtItemCard(props: {
           ))}
         </select>
         {models && canReference(models) && referable > 0 && (
-          <label className="check" title="人物の見た目が揃いやすくなりますが、時間は長くかかります">
+          <label className="check" title="人物の見た目が揃いやすくなりますが、時間は長くかかります。参照に使う LoRA はライセンスが確認できていないため、販売する本の画像では使わないでください">
             <input type="checkbox" checked={usesReference(item)} onChange={(e) => void patch((x) => void (x.noReference = !e.target.checked))} />
             シートの画像を参照する({referable}人)
           </label>
