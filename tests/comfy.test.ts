@@ -132,3 +132,24 @@ test("接続の確認では、メンテナンス中と分かるように知ら�
   reset("down");
   assert.match(connectError(await detectComfy(s).catch((x: unknown) => x), s), /接続できません/);
 });
+
+test("商用で使えない拡大モデルは使わない", async () => {
+  reset();
+  const files = (list: string[]) => (url: string) => url.includes("UpscaleModelLoader") ? list : null;
+  const real = globalThis.fetch;
+  for (const [list, want] of [
+    [["4x-AnimeSharp.safetensors"], undefined],
+    [["4x-AnimeSharp.safetensors", "RealESRGAN_x4plus_anime_6B.safetensors"], "RealESRGAN_x4plus_anime_6B.safetensors"],
+    [["sub/RealESRGAN_x4plus.pth"], "sub/RealESRGAN_x4plus.pth"],
+  ] as [string[], string | undefined][]) {
+    globalThis.fetch = (async (u: string | URL | Request, init?: RequestInit) => {
+      const hit = files(list)(String(u));
+      return hit ? new Response(JSON.stringify({ UpscaleModelLoader: { input: { required: { model_name: [hit] } } } })) : real(u, init);
+    }) as typeof fetch;
+    try {
+      assert.equal((await detectComfy(s)).upscale, want);
+    } finally {
+      globalThis.fetch = real;
+    }
+  }
+});

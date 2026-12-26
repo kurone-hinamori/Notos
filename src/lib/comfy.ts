@@ -170,6 +170,13 @@ export async function comfyFileLists(s: Url): Promise<Record<FileKind, string[]>
 export const autoFile = (engine: ImageEngine, kind: FileKind, list: string[]) =>
   ENGINE_FILES[engine][kind].prefixes.map((p) => list.find((m) => m.startsWith(p))).find(Boolean);
 
+/**
+ * 使ってよい拡大用のモデル。作った本は Kindle などで販売するので、商用で使えると確かめたものだけにする
+ * (4x-AnimeSharp は CC BY-NC-SA 4.0 で商用不可)。見つからなければ、モデルを使わずに拡大する
+ */
+const COMMERCIAL_UPSCALERS = [/^RealESRGAN_x4plus_anime_6B\./i, /^RealESRGAN_x4plus\./i];
+const upscaleOf = (files: string[]) => COMMERCIAL_UPSCALERS.map((p) => files.find((f) => p.test(f.split(/[\\/]/).pop() ?? f))).find(Boolean);
+
 /** 設定で選んだモデルに必要なファイルを探す。足りないときは、足りないファイルを示すエラーにする */
 export async function detectComfy(s: Conn): Promise<ComfyModels> {
   const engine = s.imageEngine ?? "moss";
@@ -187,7 +194,7 @@ export async function detectComfy(s: Conn): Promise<ComfyModels> {
     unet: pick("unet")!,
     clip: pick("clip")!,
     vae: pick("vae")!,
-    upscale: upscales.find((m) => /anime/i.test(m)) ?? upscales[0],
+    upscale: upscaleOf(upscales),
     editLora: engine === "moss" ? loras.find((m) => m.startsWith("moss_image_edit")) : undefined,
   };
 }
