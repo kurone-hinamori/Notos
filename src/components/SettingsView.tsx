@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { check } from "@tauri-apps/plugin-updater";
 import type { ImageEngine, ImageFiles, Settings } from "../types";
-import { ENGINE_LABEL, autoFile, comfyFileLists } from "../lib/comfy";
+import { ComfyMaintenance, ENGINE_LABEL, autoFile, comfyFileLists } from "../lib/comfy";
 import { listModels } from "../lib/ollama";
 import { installUpdate } from "../lib/updater";
 import { isWeb } from "../lib/platform";
@@ -25,13 +25,20 @@ function ImageModelSettings(props: { settings: Settings; onChange: (s: Settings)
   const [lists, setLists] = useState<Record<keyof Required<ImageFiles>, string[]> | null>(null);
   const [error, setError] = useState("");
 
+  // メンテナンス中だったときは、知らせてきた時間が過ぎたら読み直す(画面を閉じたら取りやめる)
+  const retry = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retry.current), []);
   const load = async () => {
+    window.clearTimeout(retry.current);
     setError("");
     try {
       setLists(await comfyFileLists(settings));
-    } catch {
+    } catch (e) {
       setLists(null);
-      setError(`ComfyUI に接続できません(${settings.comfyUrl})。起動してから「ファイルの一覧を更新」を押してください。`);
+      if (e instanceof ComfyMaintenance) {
+        setError(`${e.message}。約${Math.ceil(e.retryAfter / 60)}分後に自動で読み直します。`);
+        retry.current = window.setTimeout(() => void load(), e.retryAfter * 1000);
+      } else setError(`ComfyUI に接続できません(${settings.comfyUrl})。起動してから「ファイルの一覧を更新」を押してください。`);
     }
   };
 

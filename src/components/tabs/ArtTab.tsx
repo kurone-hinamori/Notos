@@ -3,7 +3,7 @@ import type { ArtBox, ArtImage, ArtItem, ArtKind, ArtSet, CharacterSheet, Doc, S
 import { isAnthology } from "../../types";
 import type { ArtJob } from "../../hooks";
 import { ART_KINDS, ART_KIND_ORDER, DEFAULT_ART_STYLE, artCharacters, artPlaces, artNegative, artReferences, needsNegativeEn, redrawArea, staleLooks, staleNegative, chosenImage, coverTextBoxes, emptyArt, exportArtImage, fullArtPrompt, newArtItem, overlaysCoverText, toGrayscale, usesReference } from "../../lib/art";
-import { DEFAULT_NEGATIVE, ENGINE_LABEL, canReference, detectComfy, generateImage, type Box1000, type ComfyModels } from "../../lib/comfy";
+import { ComfyMaintenance, comfyIsLocal, DEFAULT_NEGATIVE, ENGINE_LABEL, canReference, connectError, detectComfy, generateImage, type Box1000, type ComfyModels } from "../../lib/comfy";
 import { unloadModel } from "../../lib/ollama";
 import { generateArtCaption, generateArtLooks, translateArtText } from "../../lib/pipeline";
 import { artCaptionPrompt, artLooksPrompt, artLookTrimPrompt, artNegativePrompt, artTranslatePrompt } from "../../lib/prompts";
@@ -291,9 +291,11 @@ function ArtItemCard(props: {
         current = { ...current, looks };
         await patch((x) => void (x.looks = looks));
       }
-      // 小説用のモデルを GPU から外してから描く(載ったままだと ComfyUI が GPU のエラーで止まることがあった)
-      stage("小説用のモデルをGPUから外しています");
-      await unloadModel(settings);
+      // ComfyUI が同じ PC なら、小説用のモデルを GPU から外してから描く(載ったままだと ComfyUI が GPU のエラーで止まることがあった)
+      if (comfyIsLocal(settings.comfyUrl)) {
+        stage("小説用のモデルをGPUから外しています");
+        await unloadModel(settings);
+      }
       const m = models ?? (await detectComfy(settings));
       for (let n = 0; n < count; n++) {
         const prefix = (redraw ? "枠の描き直し:" : "") + (count > 1 ? `${n + 1}/${count}枚目:` : "");
@@ -617,13 +619,19 @@ const snap = (v: string) => Math.min(2048, Math.max(512, Math.round((Number(v) |
 /** 表紙・口絵・挿絵などを ComfyUI(MOSS-Image)で作る画面 */
 export function ArtTab(props: { doc: Doc; settings: Settings; running: boolean; art: ArtControl }) {
   const { doc, settings, art: control } = props;
+  // 本文の生成中に画像を作れないのは、ComfyUI が同じ PC で GPU を取り合うときだけ
+  const gpuBusy = props.running && comfyIsLocal(settings.comfyUrl);
   const art = doc.art ?? emptyArt();
   const [models, setModels] = useState<ComfyModels | null>(null);
   const [status, setStatus] = useState("接続を確認中…");
   const characters = artCharacters(doc);
   const checked = useRef("");
 
+  // メンテナンス中だったときは、知らせてきた時間が過ぎたら確かめ直す(画面を閉じたら取りやめる)
+  const retry = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retry.current), []);
   const check = async () => {
+    window.clearTimeout(retry.current);
     setStatus("接続を確認中…");
     try {
       const m = await detectComfy(settings);
@@ -633,8 +641,8 @@ export function ArtTab(props: { doc: Doc; settings: Settings; running: boolean; 
       );
     } catch (e) {
       setModels(null);
-      const text = e instanceof Error ? e.message : String(e);
-      setStatus(text.includes("のモデルが見つかりません") ? `${text}(設定の「画像生成(ComfyUI)」でモデルを変えられます)` : `ComfyUI に接続できません(${settings.comfyUrl})。起動しているか確認してください。`);
+      setStatus(connectError(e, settings));
+      if (e instanceof ComfyMaintenance) retry.current = window.setTimeout(() => void check(), e.retryAfter * 1000);
     }
   };
 
@@ -683,7 +691,7 @@ export function ArtTab(props: { doc: Doc; settings: Settings; running: boolean; 
           </div>
         )}
         {items.map((item) => (
-          <ArtItemCard key={item.id} doc={doc} art={art} item={item} characters={characters} models={models} settings={settings} running={props.running} control={control} />
+          <ArtItemCard key={item.id} doc={doc} art={art} item={item} characters={characters} models={models} settings={settings} running={gpuBusy} control={control} />
         ))}
       </Section>
     );

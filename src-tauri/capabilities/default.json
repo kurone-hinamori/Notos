@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Notos main window permissions",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-set-title",
@@ -14,8 +16,36 @@
     {
       "identifier": "http:default",
       "allow": [
-        { "url": "http://127.0.0.1:*/*" },
-        { "url": "http://localhost:*/*" }
+        {
+          "url": "http://127.0.0.1:*/*"
+        },
+        {
+          "url": "http://localhost:*/*"
+        },
+        {
+          "url": "http://(192\\.168\\.\\d{1,3}\\.\\d{1,3}):*/*"
+        },
+        {
+          "url": "http://(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}):*/*"
+        },
+        {
+          "url": "http://(172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}):*/*"
+        },
+        {
+          "url": "http://(100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3}):*/*"
+        },
+        {
+          "url": "http://*.local:*/*"
+        },
+        {
+          "url": "http://*.lan:*/*"
+        },
+        {
+          "url": "http://*.ts.net:*/*"
+        },
+        {
+          "url": "https://*.ts.net:*/*"
+        }
       ]
     }
   ]
