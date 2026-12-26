@@ -45,6 +45,7 @@ import {
   conceptSchema,
   digestSchema,
   issuesSchema,
+  proofreadSchema,
   outlineSchema,
   castSchema,
   castChangesSchema,
@@ -59,6 +60,7 @@ import {
   impactOutlineSchema,
 } from "./schemas";
 import { normalizeNumbers } from "./numbers";
+import { applyProofEdits, type ProofEdit } from "./proofread";
 import { keepChapter, keepStory } from "./previous";
 import {
   cleanProse,
@@ -725,6 +727,8 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
   const chunks = splitChunks(body);
   const out: string[] = [];
   let changed = 0;
+  let skipped = 0;
+  let failed = 0;
   const required = ctx.get().lines ?? [];
   const forbidden = forbiddenOf(ctx.get(), ci);
   for (let i = 0; i < chunks.length; i++) {
@@ -735,28 +739,27 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
     // このかたまりに入っている指定のセリフは、校閲で書き換えさせない
     const protectedLines = required.filter((l) => hasLine(original, l));
     try {
-      const raw = await chat(ctx.settings, {
+      const r = await chatJson<{ edits?: Partial<ProofEdit>[] }>(ctx.settings, {
         messages: proofreadChunkPrompt(ctx.get().bible, original, protectedLines.map(lineQuoted), forbidden),
+        schema: proofreadSchema,
         signal: ctx.signal,
         temperature: 0.2,
-        numPredict: Math.round(original.length * 2.5) + 256,
-        onToken: (t) => ctx.stream(t),
+        numPredict: Math.round(original.length * 2.5) + 512,
+        retries: 2,
       });
-      const cand = cleanProse(raw);
-      // 暴走・要約・加筆を避けるため、長さと段落数が大きく変わった結果は採用しない
-      const ratio = cand.length / original.length;
-      const paraRatio = cand.split("\n").length / original.split("\n").length;
-      const linesKept = protectedLines.every((l) => hasLine(cand, l) && lineBracketOk(cand, l) !== false);
-      const sized = ratio > 0.85 && ratio < 1.15 && paraRatio > 0.8 && paraRatio < 1.25;
-      // 校閲で禁止事項の行為を新たに書き込んだ結果は採用しない
-      // 校閲の書き直しは誤字などを直すだけなので、禁止事項の語を含む文(在庫の確認など)を消した結果も採用しない
-      if (cand && linesKept && sized && (await rewriteKeepsForbidden(ctx, ci, original, cand, true))) fixed = cand;
+      // 禁じた行為を新たに書き込む修正と、禁止事項の語を含む文(在庫の確認など)を消す修正は当てない
+      const res = await applyProofEdits(original, r.edits ?? [], protectedLines, (a, b) => rewriteKeepsForbidden(ctx, ci, a, b, true));
+      fixed = res.text;
+      changed += res.applied;
+      skipped += res.skipped;
     } catch (e) {
       if (ctx.signal.aborted) throw e;
+      failed++;
     }
-    if (fixed !== original) changed++;
     out.push(fixed);
   }
+  if (skipped) ctx.log(`${label}:当てられない校閲の修正 ${skipped} 件を見送りました`);
+  if (failed) ctx.log(`${label}:${chunks.length} つに分けたうち ${failed} つは、校閲できませんでした`);
   // 場面区切りの空行を保つため、元の空行構造を再現する
   const joined = restoreBlankLines(body, out);
   ctx.update((s) => setScopeText(s, ci, si, joined));
@@ -766,7 +769,7 @@ async function proofreadBody(ctx: Ctx, ci: number, si?: number): Promise<number>
 /** チャンク分割で失われた空行(場面区切り)を元の本文から復元する。 */
 function restoreBlankLines(original: string, chunks: string[]): string {
   const origLines = original.split("\n");
-  const newLines = chunks.join("\n").split("\n");
+  const newLines = chunks.join("\n").split("\n").filter((l) => l !== "");
   const result: string[] = [];
   let ni = 0;
   for (const line of origLines) {

@@ -69,6 +69,11 @@ export const bibleUpdateSchema = obj({
   terms: arr(obj({ name: str, description: str, notes: str })),
 });
 
+/** 校閲で直す所(直す文と、直した後の文) */
+export const proofreadSchema = obj({
+  edits: arr(obj({ quote: str, replacement: str })),
+});
+
 export const issuesSchema = obj({
   issues: arr(obj({ quote: str, problem: str, replacement: str })),
 });
