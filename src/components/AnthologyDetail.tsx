@@ -8,7 +8,8 @@ import { anthologyBook } from "../lib/epub";
 import { countChars, storyChars } from "../lib/text";
 import { ConceptGacha, cleanKeywords, initialGacha, type GachaState } from "./ConceptGacha";
 import type { Mutate } from "./StoryDetail";
-import { ArtTab, type ArtControl } from "./tabs/ArtTab";
+import type { ArtControl } from "./tabs/ArtTab";
+import { ArtView } from "./tabs/ArtView";
 import { isWeb } from "../lib/platform";
 import { keepPlace, readPlace } from "../lib/place";
 import { OverviewTab } from "./tabs/OverviewTab";
@@ -436,7 +437,7 @@ export function AnthologyDetail(props: {
         />
       )}
       {tab === "kakuyomu" && <KakuyomuPosts anthology={a} mutate={mutate} start={props.start} running={run.running} settings={props.settings} />}
-      {tab === "art" && <ArtTab doc={a} settings={props.settings} running={run.running} art={props.art} />}
+      {tab === "art" && <ArtView doc={a} settings={props.settings} />}
       {tab === "export" && (
         <ExportTab
           title={a.title}

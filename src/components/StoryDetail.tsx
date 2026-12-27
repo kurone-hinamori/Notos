@@ -9,7 +9,8 @@ import { BodyTab } from "./tabs/BodyTab";
 import { BibleTab } from "./tabs/BibleTab";
 import { ProductionTab } from "./tabs/ProductionTab";
 import { ExportTab } from "./tabs/ExportTab";
-import { ArtTab, type ArtControl } from "./tabs/ArtTab";
+import type { ArtControl } from "./tabs/ArtTab";
+import { ArtView } from "./tabs/ArtView";
 import { isWeb } from "../lib/platform";
 import { novelBook } from "../lib/epub";
 
@@ -81,7 +82,7 @@ export function StoryDetail(props: {
       )}
       {tab === "body" && <BodyTab story={story} mutate={mutate} start={props.start} running={run.running} />}
       {tab === "bible" && <BibleTab story={story} mutate={mutate} start={props.start} running={run.running} />}
-      {tab === "art" && <ArtTab doc={story} settings={props.settings} running={run.running} art={props.art} />}
+      {tab === "art" && <ArtView doc={story} settings={props.settings} />}
       {tab === "export" && (
         <ExportTab
           title={story.title}

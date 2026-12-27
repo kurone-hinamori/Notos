@@ -35,7 +35,7 @@ function setCaption(x: ArtItem, r: { caption: string; captionJa: string }) {
 }
 
 /** 保存した画像を表示する */
-function ArtThumb(props: { docId: string; image: ArtImage; selected: boolean; onClick: () => void }) {
+export function ArtThumb(props: { docId: string; image: ArtImage; selected: boolean; onClick: () => void }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     let alive = true;
