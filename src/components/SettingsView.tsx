@@ -96,7 +96,7 @@ function ImageModelSettings(props: { settings: Settings; onChange: (s: Settings)
         </button>
         {error && <span className="error small-text">{error}</span>}
       </div>
-      <small className="muted">ファイルは ComfyUI の models フォルダーにあるものから選べます。接続の確認は各作品の「表紙・挿絵」タブで行えます。</small>
+      <small className="muted">ファイルは ComfyUI の models フォルダーにあるものから選べます。「ファイルの一覧を更新」を押すと、つながるかも確かめられます。</small>
     </div>
   );
 }
