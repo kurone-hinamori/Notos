@@ -3,6 +3,7 @@ import { getJson, isWeb } from "./platform";
 import type { Anthology, AnthologyMode, Concept, Doc, EntryKind, Settings, SharedCharacter, SharedEntry, Story, StorySummary } from "../types";
 import { DEFAULT_PLAN, DEFAULT_SETTINGS, emptyBible, withFixedTags } from "../types";
 import { newId } from "./text";
+import type { EurosLibrary } from "./euros";
 
 // ブラウザーで開いたときは、読むことだけをここで行う。書き込みはすべて PC の Notos に頼む(src/web/client.ts)
 export const listStories = () => (isWeb ? getJson<StorySummary[]>("/api/stories") : invoke<StorySummary[]>("list_stories"));
@@ -123,3 +124,8 @@ export function persistSettings(s: Settings) {
     /* 保存できなくても動作は継続する */
   }
 }
+
+/** Euros の作品の一覧(読むだけ。PC のときだけ) */
+export const eurosLibrary = () => invoke<EurosLibrary>("euros_artworks");
+/** Euros の作品の画像(PNG) */
+export const eurosImage = async (artwork: string, file: string) => new Uint8Array(await invoke<ArrayBuffer>("euros_artwork_image", { artwork, file }));

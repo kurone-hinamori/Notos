@@ -4,6 +4,7 @@ import { ART_KINDS, ART_KIND_ORDER, chosenImage, emptyArt, exportArtImage } from
 import { saveFile as saveToFile } from "../../lib/platform";
 import { Section, SectionMenu } from "../ui";
 import { ArtThumb } from "./ArtTab";
+import { EurosBook } from "./EurosBook";
 
 // 表紙・挿絵は Euros で作るので、Notos では前に作った画像を見るだけにする(作る・直す・消すはできない)。
 // 画面をなくす時期は作者が決める。それまで ArtTab のコードは残しておく。
@@ -60,20 +61,22 @@ function ArtItemView(props: { doc: Doc; item: ArtItem; settings: Settings }) {
 }
 
 /** 前に Notos で作った表紙・挿絵などを見るだけの画面 */
-export function ArtView(props: { doc: Doc; settings: Settings }) {
+export function ArtView(props: { doc: Doc; settings: Settings; update: (id: string, mutator: (draft: Doc) => void) => Promise<void> | void }) {
   const art = props.doc.art ?? emptyArt();
   const kinds = ART_KIND_ORDER.filter((kind) => art.items.some((i) => i.kind === kind));
   const sections: [string, string][] = [
-    ["art-note", "この画面について"],
+    ["art-euros", "本に入れる画像(Euros)"],
+    ["art-note", "前に Notos で作った画像"],
     ...kinds.map((kind): [string, string] => [`art-${kind}`, `${ART_KINDS[kind].label}(${art.items.filter((i) => i.kind === kind).length})`]),
   ];
   return (
     <div className="info-layout">
       <SectionMenu sections={sections} />
       <div className="stack">
-        <Section id="art-note" title="この画面について">
+        <EurosBook doc={props.doc} settings={props.settings} update={props.update} />
+        <Section id="art-note" title="前に Notos で作った画像">
           <p className="muted small-text">
-            表紙や挿絵は Euros で作ります。この画面では、前に Notos で作った画像を見て、ファイルに保存できます。画像を作る・直す・消すことはできません。
+            前に Notos で作った画像を見て、ファイルに保存できます。画像を作る・直す・消すことはできません。Euros の画像を1枚も選んでいないときだけ、ここで採用していた画像が EPUB に入ります。
           </p>
           <p className="muted small-text">前に Notos で作った画像には、どのモデルで作ったかの記録がありません。販売する本に使うかは、作った時の設定を思い出して判断してください。</p>
           {!kinds.length && <p className="muted small-text">この作品には、Notos で作った画像はありません。</p>}

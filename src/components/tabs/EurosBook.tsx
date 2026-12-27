@@ -1,0 +1,242 @@
+import { useEffect, useState } from "react";
+import type { BookImages, Doc, EurosRef, Settings } from "../../types";
+import { artPlaces } from "../../lib/art";
+import { blockers, candidates, cautions, emptyBookImages, findImage, PURPOSE_LABEL, type Candidate, type EurosLibrary, type Slot } from "../../lib/euros";
+import { eurosImage, eurosLibrary } from "../../lib/storage";
+import { Section } from "../ui";
+
+// 本に入れる表紙・口絵・章扉・挿絵を、Euros の作品の画像から選ぶ。
+// 候補に出すのは、用途が合い、Euros で「販売に使える」と印が付いた画像だけ。
+
+function EurosThumb(props: { artworkId: string; file: string; onClick?: () => void; title?: string }) {
+  const [url, setUrl] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let made = "";
+    void eurosImage(props.artworkId, props.file)
+      .then((bytes) => {
+        made = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
+        if (alive) setUrl(made);
+      })
+      .catch(() => alive && setFailed(true));
+    return () => {
+      alive = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [props.artworkId, props.file]);
+  return (
+    <button className="art-thumb" onClick={props.onClick} title={props.title}>
+      {url ? <img src={url} alt="" /> : <span className="muted small-text">{failed ? "読めません" : "読み込み中"}</span>}
+    </button>
+  );
+}
+
+const sameRef = (a: EurosRef | undefined, b: EurosRef) => !!a && a.artworkId === b.artworkId && a.imageId === b.imageId;
+
+type Picking = { slot: Slot; place?: string; scene?: number };
+
+export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: string, mutator: (draft: Doc) => void) => Promise<void> | void }) {
+  const { doc } = props;
+  const [lib, setLib] = useState<EurosLibrary | null>(null);
+  const [error, setError] = useState("");
+  const [picking, setPicking] = useState<Picking | null>(null);
+  const [zoom, setZoom] = useState<Candidate | null>(null);
+  const [sceneOf, setSceneOf] = useState<Record<string, number>>({});
+  const chosen = doc.bookImages ?? emptyBookImages();
+  const places = artPlaces(doc);
+  const author = doc.author || props.settings.author;
+
+  const reload = () => {
+    setError("");
+    eurosLibrary()
+      .then(setLib)
+      .catch((e) => setError(`Euros のライブラリを読めませんでした:${e instanceof Error ? e.message : String(e)}`));
+  };
+  useEffect(reload, []);
+
+  const edit = (m: (b: BookImages) => void) =>
+    void props.update(doc.id, (d) => {
+      d.bookImages ??= emptyBookImages();
+      m(d.bookImages);
+    });
+
+  const choose = (c: Candidate) => {
+    if (!picking) return;
+    const ref = { artworkId: c.artwork.id, imageId: c.image.id };
+    const { slot, place, scene } = picking;
+    edit((b) => {
+      if (slot === "cover") b.cover = ref;
+      if (slot === "front" && !b.front.some((r) => sameRef(r, ref))) b.front.push(ref);
+      if (slot === "head" && place) b.heads[place] = ref;
+      if (slot === "scene" && place) {
+        const list = (b.scenes[place] ??= []);
+        list.push({ scene: scene ?? 0, ref });
+        list.sort((x, y) => x.scene - y.scene);
+      }
+    });
+    setPicking(null);
+  };
+
+  /** 選んだ画像の表示(本に入れられない理由・確かめてほしいことも出す) */
+  const choice = (ref: EurosRef, slot: Slot, remove: () => void, label?: string) => {
+    const c = lib ? findImage(lib.artworks, ref) : undefined;
+    const stop = lib ? blockers(c, slot) : [];
+    const notes = c ? cautions(c, slot, doc.title, author) : [];
+    return (
+      <div className="row wrap" key={`${slot}-${ref.artworkId}-${ref.imageId}-${label ?? ""}`}>
+        {c ? <EurosThumb artworkId={c.artwork.id} file={c.image.file} onClick={() => setZoom(c)} /> : <div className="art-thumb muted small-text">なし</div>}
+        <div className="stack grow">
+          {label && <strong>{label}</strong>}
+          {c && (
+            <span className="small-text">
+              {c.artwork.title || "(題名なし)"} / {c.image.width}×{c.image.height}
+            </span>
+          )}
+          {stop.map((p) => (
+            <span key={p} className="error small-text">
+              {p}
+            </span>
+          ))}
+          {notes.map((p) => (
+            <span key={p} className="muted small-text">
+              {p}
+            </span>
+          ))}
+          {slot === "cover" && c && <span className="muted small-text">絵の中の題名と著者名の字が正しいか、目で確かめてください。</span>}
+          <div className="row">
+            <button className="small" onClick={remove}>
+              外す
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const list = picking && lib ? candidates(lib.artworks, picking.slot, doc.id) : [];
+  const usableCount = lib ? new Set(["cover", "front", "head", "scene"].flatMap((s) => candidates(lib.artworks, s as Slot, doc.id).map((c) => c.image.id))).size : 0;
+
+  return (
+    <Section id="art-euros" title="本に入れる画像(Euros)">
+      <p className="muted small-text">
+        表紙・口絵・章扉・挿絵は Euros で作り、ここで選びます。候補に出るのは、Euros で用途を決めた作品のうち「販売に使える」と印が付いた画像だけです。挿絵は白黒にして本に入れます。Euros の画像を1枚でも選ぶと、EPUB には選んだ Euros の画像だけが入ります。
+      </p>
+      <div className="row wrap">
+        <span className={error || (lib && !lib.found) ? "error small-text" : "muted small-text"}>
+          {error || (!lib ? "Euros のライブラリを読んでいます…" : !lib.found ? `Euros のライブラリが見つかりません(${lib.library})` : `Euros のライブラリ:${lib.library}(本に使える画像 ${usableCount}枚)`)}
+        </span>
+        <button className="small" onClick={reload}>
+          読み直す
+        </button>
+      </div>
+
+      <h4>表紙</h4>
+      {chosen.cover ? (
+        choice(chosen.cover, "cover", () => edit((b) => void delete b.cover))
+      ) : (
+        <div className="row">
+          <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "cover" })}>
+            表紙を選ぶ
+          </button>
+        </div>
+      )}
+
+      <h4>カラー口絵・登場人物紹介・地図</h4>
+      {chosen.front.map((ref, i) => choice(ref, "front", () => edit((b) => void b.front.splice(i, 1)), `${i + 1}枚目`))}
+      <div className="row">
+        <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "front" })}>
+          ＋ 追加
+        </button>
+      </div>
+
+      {places.map((p) => {
+        const head = chosen.heads[p.key];
+        const scenes = chosen.scenes[p.key] ?? [];
+        const at = Math.min(sceneOf[p.key] ?? 0, p.scenes.length - 1);
+        return (
+          <div key={p.key} className="entry">
+            <h4>{p.label}</h4>
+            {head ? (
+              choice(head, "head", () => edit((b) => void delete b.heads[p.key]), "章扉")
+            ) : (
+              <div className="row">
+                <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "head", place: p.key })}>
+                  章扉を選ぶ
+                </button>
+              </div>
+            )}
+            {scenes.map((x, i) =>
+              choice(
+                x.ref,
+                "scene",
+                () =>
+                  edit((b) => {
+                    b.scenes[p.key]?.splice(i, 1);
+                    if (!b.scenes[p.key]?.length) delete b.scenes[p.key];
+                  }),
+                `挿絵:${x.scene + 1}つ目の場面のあと${x.scene >= p.scenes.length ? "(その場面はもうありません)" : ""}`,
+              ),
+            )}
+            <div className="row">
+              <select value={at} onChange={(e) => setSceneOf({ ...sceneOf, [p.key]: Number(e.target.value) })}>
+                {p.scenes.map((s, i) => (
+                  <option key={i} value={i}>
+                    {i + 1}つ目の場面のあと:{s.slice(0, 20)}…
+                  </option>
+                ))}
+              </select>
+              <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "scene", place: p.key, scene: at })}>
+                ＋ 挿絵を追加
+              </button>
+            </div>
+          </div>
+        );
+      })}
+
+      {picking && (
+        <div className="art-zoom" onClick={() => setPicking(null)}>
+          <div className="art-zoom-body euros-pick" onClick={(e) => e.stopPropagation()}>
+            <strong>{picking.slot === "cover" ? "表紙" : picking.slot === "front" ? "口絵など" : picking.slot === "head" ? "章扉" : "挿絵"}を選ぶ</strong>
+            {list.length ? (
+              <div className="row wrap">
+                {list.map((c) => (
+                  <div key={`${c.artwork.id}-${c.image.id}`} className="stack" style={{ width: 130 }}>
+                    <EurosThumb artworkId={c.artwork.id} file={c.image.file} onClick={() => choose(c)} title="これを選ぶ" />
+                    <span className="small-text">{c.artwork.title || "(題名なし)"}</span>
+                    <span className="muted small-text">
+                      {c.artwork.purpose && PURPOSE_LABEL[c.artwork.purpose]} {c.image.width}×{c.image.height}
+                      {c.artwork.notos?.storyId === doc.id ? " / この物語" : ""}
+                      {c.image.nsfw ? " / NSFW" : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="muted small-text">
+                選べる画像がありません。Euros で作品の用途を決め、Euros 0.8 以降で描いた「販売に使える」印のある画像だけが出ます。
+              </p>
+            )}
+            <div className="row">
+              <button className="small" onClick={() => setPicking(null)}>
+                閉じる
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {zoom && (
+        <div className="art-zoom" onClick={() => setZoom(null)}>
+          <div className="art-zoom-body" onClick={(e) => e.stopPropagation()}>
+            <EurosThumb artworkId={zoom.artwork.id} file={zoom.image.file} onClick={() => setZoom(null)} />
+            <div className="row">
+              <button className="small" onClick={() => setZoom(null)}>
+                閉じる
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+}

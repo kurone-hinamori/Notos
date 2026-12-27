@@ -2,6 +2,8 @@ import { useState } from "react";
 import type { Doc } from "../../types";
 import { bookArtOf, exportArtImage } from "../../lib/art";
 import { buildEpub, type Book } from "../../lib/epub";
+import { hasBookImages } from "../../lib/euros";
+import { eurosBookArt } from "../../lib/eurosBook";
 import { saveFile } from "../../lib/platform";
 import { Field, Section } from "../ui";
 
@@ -30,10 +32,15 @@ export function ExportTab(props: {
       const safe = props.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "notos";
       const author = props.author || props.defaultAuthor;
       const items = props.doc.art?.items ?? [];
+      // Euros の画像を選んでいれば、それだけを使う(前に Notos で作った画像は使わない)
+      const euros = hasBookImages(props.doc.bookImages) ? await eurosBookArt(props.doc, props.title, author) : null;
+      if (euros?.cautions.length && !window.confirm(`次の点を確かめてから出力してください。このまま出力しますか?\n\n${euros.cautions.join("\n")}`)) return;
       const saved = await saveFile(`${safe}.epub`, { name: "EPUB", extensions: ["epub"] }, () =>
-        buildEpub(props.makeBook(author, includeBible), bookArtOf(props.doc.art), (file) =>
-          exportArtImage(props.doc, items.find((i) => i.images.some((x) => x.file === file)), file, author),
-        ),
+        euros
+          ? buildEpub(props.makeBook(author, includeBible), euros.art, euros.load)
+          : buildEpub(props.makeBook(author, includeBible), bookArtOf(props.doc.art), (file) =>
+              exportArtImage(props.doc, items.find((i) => i.images.some((x) => x.file === file)), file, author),
+            ),
       );
       if (saved) setMessage(saved);
     } catch (e) {
@@ -46,7 +53,7 @@ export function ExportTab(props: {
   return (
     <div className="stack">
       <Section title="縦書きEPUBの出力">
-        <p className="muted">縦書き・右開き(右から左へ読み進める)のEPUB 3 を出力します。章ごとに目次が付きます。「表紙・挿絵」タブで作った表紙・口絵・章扉・挿絵も入ります。</p>
+        <p className="muted">縦書き・右開き(右から左へ読み進める)のEPUB 3 を出力します。章ごとに目次が付きます。「表紙・挿絵」タブで選んだ Euros の表紙・口絵・章扉・挿絵が入ります(Euros の画像を1枚も選んでいなければ、前に Notos で作って採用していた画像が入ります)。</p>
         {props.note && <p className="muted">{props.note}</p>}
         <Field
           label="著者名(空欄の場合は設定画面の筆名)"
@@ -64,7 +71,7 @@ export function ExportTab(props: {
           </button>
           {!props.hasBody && <span className="muted">本文がまだありません。</span>}
         </div>
-        {message && <p className={message.startsWith("出力に失敗") ? "error" : "muted"}>{message}</p>}
+        {message && <p className={message.startsWith("出力に失敗") ? "error" : "muted"} style={{ whiteSpace: "pre-line" }}>{message}</p>}
       </Section>
     </div>
   );

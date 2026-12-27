@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { blockers, bookArtOfEuros, candidates, cautions, chosenRefs, findImage, hasBookImages, usable, type EurosArtImage, type EurosArtwork } from "../src/lib/euros.ts";
+
+const ok = { ok: true, reasons: [] };
+const img = (id: string, more: Partial<EurosArtImage> = {}): EurosArtImage => ({ id, file: `sheets/${id}.png`, width: 1600, height: 2560, createdAt: `2026-12-2${id.length}`, commercial: ok, ...more });
+
+const artworks: EurosArtwork[] = [
+  { id: "c1", purpose: "cover", notos: { storyId: "other" }, images: [img("a"), img("bb", { commercial: { ok: false, reasons: ["turbo"] } }), img("ccc", { commercial: undefined })] },
+  { id: "c2", purpose: "cover", notos: { storyId: "s1" }, images: [img("d"), img("e", { imported: true })] },
+  { id: "i1", purpose: "illustration", images: [img("f")] },
+  { id: "x1", images: [img("g")] },
+  { id: "p1", purpose: "promo", images: [img("h")] },
+];
+
+test("販売の印があり、受け取ったものでない画像だけを使う", () => {
+  assert.equal(usable(img("a")), true);
+  assert.equal(usable(img("a", { commercial: { ok: false } })), false);
+  assert.equal(usable(img("a", { commercial: undefined })), false);
+  assert.equal(usable(img("a", { imported: true })), false);
+});
+
+test("候補は用途が合う使える画像だけで、この物語の作品が先", () => {
+  assert.deepEqual(
+    candidates(artworks, "cover", "s1").map((c) => c.image.id),
+    ["d", "a"],
+  );
+  assert.deepEqual(candidates(artworks, "scene", "s1").map((c) => c.image.id), ["f"]);
+  assert.deepEqual(candidates(artworks, "front", "s1"), []);
+});
+
+test("本に入れられない理由", () => {
+  assert.match(blockers(undefined, "cover")[0], /見つかりません/);
+  assert.deepEqual(blockers(findImage(artworks, { artworkId: "c1", imageId: "a" }), "cover"), []);
+  assert.match(blockers(findImage(artworks, { artworkId: "c1", imageId: "bb" }), "cover")[0], /販売に使えません:turbo/);
+  assert.match(blockers(findImage(artworks, { artworkId: "c1", imageId: "ccc" }), "cover")[0], /印がありません/);
+  assert.match(blockers(findImage(artworks, { artworkId: "c2", imageId: "e" }), "cover")[0], /受け取った/);
+  assert.match(blockers(findImage(artworks, { artworkId: "i1", imageId: "f" }), "cover")[0], /用途/);
+});
+
+test("表紙の題名・著者名は、頼んだ文字の記録を空白と改行を除いて比べる", () => {
+  const cover = (texts?: EurosArtImage["texts"], more: Partial<EurosArtImage> = {}) => ({ artwork: artworks[0], image: img("a", { texts, ...more }) });
+  const both = [
+    { role: "title" as const, text: "宮廷の\n騎士" },
+    { role: "author" as const, text: "山田 太郎" },
+  ];
+  assert.deepEqual(cautions(cover(both), "cover", "宮廷の騎士", "山田太郎"), []);
+  assert.match(cautions(cover(both), "cover", "宮廷の騎士団", "山田太郎")[0], /題名が物語と違います/);
+  assert.match(cautions(cover(both), "cover", "宮廷の騎士", "別の人")[0], /著者名が違います/);
+  assert.match(cautions(cover(undefined), "cover", "宮廷の騎士", "")[0], /記録がありません/);
+  assert.match(cautions(cover(both, { width: 1536, height: 1536 }), "cover", "宮廷の騎士", "山田太郎")[0], /1:1.6/);
+  assert.match(cautions(cover(both, { nsfw: true }), "cover", "宮廷の騎士", "山田太郎")[0], /NSFW/);
+  // 挿絵では題名を比べない
+  assert.deepEqual(cautions({ artwork: artworks[2], image: img("f") }, "scene", "宮廷の騎士", ""), []);
+});
+
+test("EPUB の形にする。挿絵だけ白黒", () => {
+  const b = {
+    cover: { artworkId: "c2", imageId: "d" },
+    front: [],
+    heads: {},
+    scenes: { ch0: [{ scene: 1, ref: { artworkId: "i1", imageId: "f" } }] },
+  };
+  assert.equal(hasBookImages(b), true);
+  assert.equal(hasBookImages({ front: [], heads: {}, scenes: { ch0: [] } }), false);
+  assert.equal(chosenRefs(b).length, 2);
+  const { art, refs } = bookArtOfEuros(b);
+  assert.equal(art.cover, "e-c2-d");
+  assert.deepEqual(art.scenes.ch0, [{ scene: 1, file: "e-i1-f-g" }]);
+  assert.equal(refs.get("e-c2-d")?.gray, false);
+  assert.equal(refs.get("e-i1-f-g")?.gray, true);
+});
+
+test("選んだ Euros の画像が EPUB に入る(表紙・口絵・章扉・挿絵の場所)", async () => {
+  const { buildEpub } = await import("../src/lib/epub.ts");
+  const { default: JSZip } = await import("jszip");
+  const ref = (imageId: string) => ({ artworkId: "w1", imageId });
+  const { art, refs } = bookArtOfEuros({ cover: ref("c"), front: [ref("f")], heads: { ch0: ref("h") }, scenes: { ch0: [{ scene: 0, ref: ref("s") }] } });
+  const loaded: string[] = [];
+  const book = { title: "題", tagline: "", author: "著者", synopsis: "", chapters: [{ key: "ch0", heading: "第1章", body: "一つ目。\n\n二つ目。" }], appendix: [] };
+  const bytes = await buildEpub(book, art, async (file) => {
+    loaded.push(`${file}:${refs.get(file)?.gray}`);
+    return new Uint8Array([0xff, 0xd8, 0xff]);
+  });
+  const zip = await JSZip.loadAsync(bytes);
+  assert.deepEqual(loaded.sort(), ["e-w1-c:false", "e-w1-f:false", "e-w1-h:false", "e-w1-s-g:true"]);
+  const opf = await zip.file("OEBPS/content.opf")!.async("string");
+  assert.match(opf, /id="img-e-w1-c" href="images\/e-w1-c.jpg" media-type="image\/jpeg" properties="cover-image"/);
+  const ch = await zip.file("OEBPS/chapter1.xhtml")!.async("string");
+  assert.ok(ch.indexOf("e-w1-h.jpg") < ch.indexOf("chapter-head"), "章扉は見出しの前");
+  assert.ok(ch.indexOf("一つ目") < ch.indexOf("e-w1-s-g.jpg") && ch.indexOf("e-w1-s-g.jpg") < ch.indexOf("二つ目"), "挿絵は1つ目の場面のあと");
+});

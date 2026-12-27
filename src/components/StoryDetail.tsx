@@ -82,7 +82,7 @@ export function StoryDetail(props: {
       )}
       {tab === "body" && <BodyTab story={story} mutate={mutate} start={props.start} running={run.running} />}
       {tab === "bible" && <BibleTab story={story} mutate={mutate} start={props.start} running={run.running} />}
-      {tab === "art" && <ArtView doc={story} settings={props.settings} />}
+      {tab === "art" && <ArtView doc={story} settings={props.settings} update={props.art.update} />}
       {tab === "export" && (
         <ExportTab
           title={story.title}

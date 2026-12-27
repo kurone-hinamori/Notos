@@ -3,6 +3,7 @@ use std::{fs, path::PathBuf};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
+mod euros;
 mod web;
 
 fn stories_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -15,7 +16,7 @@ fn stories_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -250,6 +251,8 @@ pub fn run() {
             load_art,
             delete_art,
             load_settings,
+            euros::euros_artworks,
+            euros::euros_artwork_image,
             save_settings,
             web::web_start,
             web::web_stop,
