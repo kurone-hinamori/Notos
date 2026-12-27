@@ -206,6 +206,8 @@ details > summary { cursor: pointer; padding: 4px 0; }
 .art-zoom { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.7); display: grid; place-items: center; padding: 24px; }
 .art-zoom-body { background: var(--panel); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; max-width: 90vw; max-height: 92vh; }
 .art-zoom-body .art-thumb { width: min(80vw, 800px); height: 74vh; background: transparent; }
+.art-zoom-body.euros-pick { overflow: auto; width: min(90vw, 1100px); }
+.art-zoom-body.euros-pick .art-thumb { width: 120px; height: 160px; background: var(--line); }
 .history-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .history-list li { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 8px; align-items: center; }
 details > summary .small { margin-left: 8px; }

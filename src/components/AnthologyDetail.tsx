@@ -437,7 +437,7 @@ export function AnthologyDetail(props: {
         />
       )}
       {tab === "kakuyomu" && <KakuyomuPosts anthology={a} mutate={mutate} start={props.start} running={run.running} settings={props.settings} />}
-      {tab === "art" && <ArtView doc={a} settings={props.settings} />}
+      {tab === "art" && <ArtView doc={a} settings={props.settings} update={props.art.update} />}
       {tab === "export" && (
         <ExportTab
           title={a.title}

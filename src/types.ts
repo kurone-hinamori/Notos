@@ -254,6 +254,8 @@ export interface Story {
   shared?: SharedContext;
   /** 表紙・挿絵など(長編のみ。短編集・連載は全体で持つ) */
   art?: ArtSet;
+  /** 本に入れる Euros の画像(表紙・口絵・章扉・挿絵) */
+  bookImages?: BookImages;
   /** 短編集・連載の話で、この話の本文で書かないこと(禁止事項)。1行に1つ、または読点で区切る */
   forbidden?: string;
   /** 連載の話の本文への指摘と、その修正の履歴 */
@@ -390,6 +392,8 @@ export interface Anthology {
   kakuyomu?: KakuyomuInfo;
   /** 表紙・挿絵など */
   art?: ArtSet;
+  /** 本に入れる Euros の画像(表紙・口絵・章扉・挿絵) */
+  bookImages?: BookImages;
 }
 
 /** 画像の種類。ART_KINDS(lib/art.ts)に足すと、画面に同じ形で並ぶ */
@@ -428,6 +432,22 @@ export interface ArtBox {
 }
 
 /** 画像の1項目(候補を何枚か作り、1枚を採用する) */
+/** Euros の作品の画像(artworks/<artworkId>/artwork.json の images[].id) */
+export interface EurosRef {
+  artworkId: string;
+  imageId: string;
+}
+
+/** 本に入れる Euros の画像。場所のキーは章(ch{番号})か話の id */
+export interface BookImages {
+  cover?: EurosRef;
+  /** カラー口絵・登場人物紹介・地図(題名のページのあと) */
+  front: EurosRef[];
+  heads: Record<string, EurosRef>;
+  /** scene の場面のあとに入れる(0始まり) */
+  scenes: Record<string, { scene: number; ref: EurosRef }[]>;
+}
+
 export interface ArtItem {
   id: string;
   kind: ArtKind;
