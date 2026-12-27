@@ -528,6 +528,11 @@ export interface Settings {
   comfyUrl: string;
   /** 画像生成のモデル(未設定は MOSS-Image) */
   imageEngine?: ImageEngine;
+  /**
+   * MOSS-Image で小さく描いた画像を、仕上がりの大きさにする方法。
+   * model: 拡大用のモデルがあれば使う、refine: MOSS-Image で細部を描き直す、plain: そのまま拡大する。未設定は model
+   */
+  imageUpscale?: "model" | "refine" | "plain";
   /** モデルごとの ComfyUI のファイル(空なら自動で選ぶ) */
   imageFiles?: Partial<Record<ImageEngine, ImageFiles>>;
   model: string;

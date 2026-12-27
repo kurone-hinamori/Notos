@@ -681,6 +681,7 @@ ${cast || "(なし)"}
   ];
 }
 
+/** 校閲。本文を書き直させず、直す所だけを挙げさせる */
 export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: string[] = [], forbidden: string[] = []): ChatMessage[] {
   const names = [
     ...bible.characters.map((c) => `${c.name}${c.reading ? `(${c.reading})` : ""}`),
@@ -691,16 +692,17 @@ export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: str
   return [
     {
       role: "system",
-      content: `あなたは出版社の経験豊富な校閲者です。小説の本文を校閲し、修正後の本文だけを出力します。`,
+      content: `あなたは出版社の経験豊富な校閲者です。小説の本文を校閲し、直す所だけを挙げます。出力はJSONのみ。`,
     },
     {
       role: "user",
-      content: `次の本文を校閲してください。
+      content: `次の本文を最初から最後まで一文ずつ校閲し、直す所をすべて edits に挙げてください。
 
 【修正すること】
 - 誤字・脱字・変換ミス、助詞の誤用、文法的におかしい表現、主語と述語のねじれ。
 - 同一語句の不自然な繰り返し、表記ゆれ、句読点・かぎ括弧の不備。
 - 固有名詞が次の表記から外れている場合は正しい表記に直す:${names.join("、")}
+  (名字だけ・名前だけの呼び方や愛称は、誤りではないので直さない)
 
 【守ること】
 - 内容・展開・文体・口調・段落(改行)は変えない。文章を書き足したり削ったりしない。
@@ -714,7 +716,12 @@ export function proofreadChunkPrompt(bible: Bible, chunk: string, keepLines: str
 ${explainForbidden(forbidden)}`
           : ""
       }
-- 修正後の本文のみを出力する。説明や前置きは不要。
+
+【答え方】
+- quote:直す所を含む一文を、本文から一字一句そのまま抜き出す(改行をまたがない)。
+- replacement:quote を直した後の文。直す所以外は変えない。
+- 本文に出てくる順に挙げる。1つの文に直す所がいくつかあれば、まとめて1件にする。
+- 直す所のない文は挙げない。直す所が1つもなければ、edits を空にする。
 
 【本文】
 ${chunk}`,

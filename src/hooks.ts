@@ -5,6 +5,7 @@ import { deleteStory, isUndecided, loadStory, saveStory } from "./lib/storage";
 import { pullConcept, runTask, summarizeCastChanges, type Ctx, type Task } from "./lib/pipeline";
 import type { ConceptRequest } from "./lib/prompts";
 import { runAssist, type AssistRun, type AssistTask } from "./lib/assist";
+import { comfyIsLocal } from "./lib/comfy";
 import { settleImpacts } from "./lib/correction";
 import { applyConcept, conceptRequestFor, hasOpenIssues, historyTargets, isSeries, recordHistory, sharedContextFor } from "./lib/anthology";
 
@@ -84,6 +85,8 @@ export function useStoryManager(settings: Settings) {
   const abort = useRef<AbortController | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  /** ComfyUI が同じ PC で、小説用のモデルと GPU を取り合う */
+  const sameGpu = () => comfyIsLocal(settingsRef.current.comfyUrl);
   const [artJob, setArtJob] = useState<ArtJob | null>(null);
   const artAbort = useRef<AbortController | null>(null);
 
@@ -172,8 +175,8 @@ export function useStoryManager(settings: Settings) {
     async (jobs: Job[]) => {
       if (!ref.current || abort.current || !jobs.length) return;
       const docId = ref.current.id;
-      // 画像の作業中に小説用のモデルを GPU に載せると、ComfyUI が止まることがある
-      if (artAbort.current) {
+      // 画像の作業中に小説用のモデルを GPU に載せると、ComfyUI が止まることがある(ComfyUI が同じ PC のときだけ)
+      if (artAbort.current && sameGpu()) {
         setRun({ ...IDLE, docId, error: "画像の作業中は本文を生成できません。画像の作業が終わってから(または止めてから)実行してください。" });
         return;
       }
@@ -346,7 +349,7 @@ export function useStoryManager(settings: Settings) {
   /** forbidden は、禁止事項の入力そのまま */
   const pullGacha = useCallback(async (key: string, req: ConceptRequest, forbidden: string) => {
     if (gachaAborts.current.has(key)) return;
-    if (artAbort.current) {
+    if (artAbort.current && sameGpu()) {
       patchGacha(key, () => ({ error: "画像の作業中はガチャを引けません。画像の作業が終わってから引いてください。" }));
       return;
     }
@@ -390,7 +393,7 @@ export function useStoryManager(settings: Settings) {
       if (assistAborts.current.has(key)) return;
       const set = (r: AssistRun) => setAssistRuns((all) => ({ ...all, [key]: r }));
       const keep = (r: Partial<AssistRun>) => setAssistRuns((all) => ({ ...all, [key]: { ...all[key], busy: false, error: "", ...r } }));
-      if (artAbort.current) return keep({ error: "画像の作業中は使えません。画像の作業が終わってから試してください。" });
+      if (artAbort.current && sameGpu()) return keep({ error: "画像の作業中は使えません。画像の作業が終わってから試してください。" });
       const controller = new AbortController();
       assistAborts.current.set(key, controller);
       keep({ busy: true });

@@ -136,8 +136,8 @@ function episode(id: string, index: number, title: string, synopsis: string, sce
 
 /** 校閲・要約など、書き直しの途中で呼ばれるものの答え */
 function commonReplies() {
-  // 本文の校閲は、受け取った本文をそのまま返す
-  on("修正後の本文だけを出力", (_s, user) => user.slice(user.indexOf("【本文】\n") + "【本文】\n".length));
+  // 本文の校閲は、直す所なしと答える
+  on("経験豊富な校閲者", () => ({ edits: [] }));
   on("本文と設定資料の矛盾を点検", () => ({ issues: [] }));
   on("章を正確に要約", () => ({ digest: "要約" }));
   on("各回のサブタイトル", () => ({ titles: ["旅立ち", "ひとりの街道"] }));

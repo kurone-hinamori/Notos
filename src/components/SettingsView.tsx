@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { check } from "@tauri-apps/plugin-updater";
 import type { ImageEngine, ImageFiles, Settings } from "../types";
-import { ENGINE_LABEL, autoFile, comfyFileLists } from "../lib/comfy";
+import { ComfyMaintenance, ENGINE_LABEL, autoFile, comfyFileLists } from "../lib/comfy";
 import { listModels } from "../lib/ollama";
 import { installUpdate } from "../lib/updater";
 import { isWeb } from "../lib/platform";
@@ -10,9 +10,9 @@ import { Field } from "./ui";
 import { NUMBER_STYLE_LABEL, type NumberStyle } from "../lib/numbers";
 
 const ENGINE_NOTE: Record<ImageEngine, string> = {
-  moss: "枠(人物・文字の位置)をそのまま使えます。Edit LoRA があればシートの画像を参照します。",
+  moss: "枠(人物・文字の位置)をそのまま使えます。シートの画像の参照は、画像ごとに選んだときだけ行います(参照に使う LoRA はライセンスが確認できていないため、販売する本の画像では使わないでください)。",
   minimax_h3:
-    "約4MPで描いて仕上がりの大きさに縮めます。シートの画像はそのまま参照できます。枠は位置を文章で伝えるので、MOSS-Image ほど正確ではありません。ネガティブプロンプトは効きません。",
+    "【販売する本には使えません】ライセンスで、米国・EU・英国・韓国で生成した画像を配布することが禁じられています(Kindle は世界中で販売するため)。MiniMax の商用ライセンスを得るまでは、試しに使うだけにしてください。約4MPで描いて仕上がりの大きさに縮めます。シートの画像はそのまま参照できます。枠は位置を文章で伝えるので、MOSS-Image ほど正確ではありません。ネガティブプロンプトは効きません。",
 };
 
 const FILE_LABEL: Record<keyof Required<ImageFiles>, string> = { unet: "拡散モデル(diffusion_models)", clip: "テキストエンコーダー(text_encoders)", vae: "VAE(vae)" };
@@ -25,13 +25,20 @@ function ImageModelSettings(props: { settings: Settings; onChange: (s: Settings)
   const [lists, setLists] = useState<Record<keyof Required<ImageFiles>, string[]> | null>(null);
   const [error, setError] = useState("");
 
+  // メンテナンス中だったときは、知らせてきた時間が過ぎたら読み直す(画面を閉じたら取りやめる)
+  const retry = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retry.current), []);
   const load = async () => {
+    window.clearTimeout(retry.current);
     setError("");
     try {
       setLists(await comfyFileLists(settings));
-    } catch {
+    } catch (e) {
       setLists(null);
-      setError(`ComfyUI に接続できません(${settings.comfyUrl})。起動してから「ファイルの一覧を更新」を押してください。`);
+      if (e instanceof ComfyMaintenance) {
+        setError(`${e.message}。約${Math.ceil(e.retryAfter / 60)}分後に自動で読み直します。`);
+        retry.current = window.setTimeout(() => void load(), e.retryAfter * 1000);
+      } else setError(`ComfyUI に接続できません(${settings.comfyUrl})。起動してから「ファイルの一覧を更新」を押してください。`);
     }
   };
 
@@ -54,7 +61,16 @@ function ImageModelSettings(props: { settings: Settings; onChange: (s: Settings)
             </option>
           ))}
         </select>
-        <small className="muted">{ENGINE_NOTE[engine]}</small>
+        <small className={engine === "minimax_h3" ? "error" : "muted"}>{ENGINE_NOTE[engine]}</small>
+      </label>
+      <label className="field">
+        <span>表紙などを大きくする方法(MOSS-Image)</span>
+        <select value={settings.imageUpscale ?? "model"} onChange={(e) => onChange({ ...settings, imageUpscale: e.target.value as Settings["imageUpscale"] })}>
+          <option value="model">拡大用のモデル(Real-ESRGAN)。なければそのまま拡大</option>
+          <option value="refine">MOSS-Image で細部を描き直す(時間が少し延びます)</option>
+          <option value="plain">そのまま拡大する</option>
+        </select>
+        <small className="muted">拡大用のモデルは、商用で使えるもの(Real-ESRGAN)だけを使います。</small>
       </label>
       {(["unet", "clip", "vae"] as const).map((k) => {
         const list = lists?.[k] ?? [];
