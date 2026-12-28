@@ -1,6 +1,6 @@
 import type { ChatMessage } from "./ollama";
 import type { Bible, BookPlan, CharacterSheet, Correction, FixMode, SharedContext, SharedEntryContext, Story } from "../types";
-import { bibleToText, dialogueLines, splitScenes, tail } from "./text";
+import { bibleToText, dialogueLines, hasLine, lineQuoted, splitScenes, tail } from "./text";
 import { explainForbidden, parseForbidden } from "./forbidden";
 import { numberedRules, rulesBlock, rulesForFix } from "./rules";
 
@@ -864,6 +864,8 @@ export function rulesCheckPrompt(story: Story, ci: number, si?: number): ChatMes
   const scope = si === undefined ? undefined : sceneScope(story, ci, si);
   const forbidden = forbiddenOf(story, ci);
   const names = story.bible.characters.map((c) => `${c.name}${c.role ? `(${c.role})` : ""}`).join("、");
+  const text = scope?.text ?? ch.body;
+  const lines = (story.lines ?? []).filter((l) => hasLine(text, l)).map(lineQuoted);
   return [
     { role: "system", content: `あなたは小説の校閲者です。本文が、作者の決めた決まり事に沿っているかを点検します。出力はJSONのみ。` },
     {
@@ -875,8 +877,10 @@ ${numberedRules(rulesOf(story))}
 ${names || "(なし)"}
 ${revisionRules(story, ci)}
 ${scope?.before ? `【この場面より前の本文(参考。点検の対象ではない)】\n${tail(scope.before, 2500)}\n\n` : ""}【点検する本文:${scope?.label ?? `第${ci + 1}章「${ch.title}」`}】
-${scope?.text ?? ch.body}
-
+${text}
+${lines.length ? `\n【作者が指定したセリフ(一字も変えない)】\n${lines.map((l) => `- ${l}`).join("\n")}\n` : ""}${
+        forbidden.length ? `\n【禁止事項(作者が決めた、書かない行為・出来事)】\n${explainForbidden(forbidden)}\n` : ""
+      }${bracketRules(story)}
 【点検する本文】のうち、決まり事に反している箇所だけを issues に挙げてください(最大10件)。
 - 「〜すること」は、当てはまる場面なのにしていない箇所、「〜しないこと」は、している箇所を挙げる。
 - 決まり事に関係のない問題(誤字、文章の質、設定との食い違い)は挙げない。反しているかはっきりしないものも挙げない。決まり事を文字どおりより広げて当てはめない(人物の名前の決まりは、一人の人物として話す・動く人だけが対象で、「村人たち」「人々」「子供たち」のような集団や群衆の描写は反していない)。
@@ -885,8 +889,13 @@ ${scope?.text ?? ch.body}
 - rule:反している決まり事の番号。
 - problem:どう反しているかを簡潔に。
 - violates:problem を書いたうえで見直し、本当に反していれば true、反していなければ false。
-- replacement:quote を置き換える修正案(quote と同じ範囲を、決まり事に沿うように直した文字列)。前後の本文にそのままつながるようにする。同じ人物・物は、どの修正案でも同じ名前・呼び方にし、本文や設定資料に名前があればそれを使う。置き換えで直せない場合は空文字にする。${
-        forbidden.length ? `\n- replacement に禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(forbidden)}` : ""
+- conflict:${
+        lines.length || forbidden.length
+          ? "指定したセリフや禁止事項は、決まり事より優先する。指定したセリフの言葉そのものが決まり事に反しているか、禁止事項を守るとその決まり事を守れない箇所なら true。どちらも守ったまま直せる箇所なら false。"
+          : "必ず false にする。"
+      }
+- replacement:quote を置き換える修正案(quote と同じ範囲を、決まり事に沿うように直した文字列)。前後の本文にそのままつながるようにする。同じ人物・物は、どの修正案でも同じ名前・呼び方にし、本文や設定資料に名前があればそれを使う。セリフの括弧の種類は変えない。置き換えで直せない場合は空文字にする。${lines.length ? "\n- replacement で、指定したセリフを変えない。" : ""}${
+        forbidden.length ? "\n- replacement に、禁止事項の行為・出来事を書き込まない。" : ""
       }
 反している箇所がなければ issues は空配列にしてください。`,
     },

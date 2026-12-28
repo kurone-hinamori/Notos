@@ -3,8 +3,9 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import type { Anthology, Correction, Settings, Story } from "../src/types.ts";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
-import { parseRules, readRuleFindings, rulesBlock, rulesForFix } from "../src/lib/rules.ts";
-import { conceptRequestFor, duplicateAnthology, sharedContextFor } from "../src/lib/anthology.ts";
+import { onlyInLines, parseRules, readRuleFindings, rulesBlock, rulesForFix } from "../src/lib/rules.ts";
+import { conceptRequestFor, duplicateAnthology, hasOpenIssues, sharedContextFor } from "../src/lib/anthology.ts";
+import { applyIssue, countInScope, revertIssue } from "../src/lib/issues.ts";
 import { createAnthology } from "../src/lib/storage.ts";
 import { generateCast, generateEntries, pullConcept, runTask, type Ctx, type Task } from "../src/lib/pipeline.ts";
 import {
@@ -58,6 +59,7 @@ async function run(story: Story, task: Task): Promise<Story & { logs: string[] }
 
 test("1行を1つの決まり事として読み、読点では区切らない", () => {
   assert.deepEqual(parseRules(`${RULE}\n\n・魔法の名はカタカナ\n2. 数は、漢字で書く\n1.5倍という言葉を使わない\n${RULE}`), [RULE, "魔法の名はカタカナ", "数は、漢字で書く", "1.5倍という言葉を使わない"]);
+  assert.deepEqual(parseRules("1）名前を付ける\n２）数は漢字\n(3) 短く書く\n３．５倍と書かない"), ["名前を付ける", "数は漢字", "短く書く", "３．５倍と書かない"]);
   assert.deepEqual(parseRules(undefined), []);
   assert.equal(rulesBlock([], "x") + rulesBlock(undefined, "x") + rulesForFix([]), "");
 });
@@ -124,9 +126,128 @@ test("校閲で、反する箇所を修正案つきの指摘に残し、自動�
   // 誤字の校閲と設定との照合には渡さない(そこで改名などをして、確かめる前に当ててしまうため)。点検は最後に行う
   assert.ok(!promptOf("経験豊富な校閲者")!.user.includes(RULE) && !promptOf("矛盾を点検")!.user.includes(RULE));
   assert.ok(calls.at(-1)!.system.includes(CHECK));
-  // 無視した指摘は、校閲し直しても出さない
+});
+
+const proofread = { kind: "proofread", index: 0, scene: 0 } as const;
+
+test("無視した指摘は、何度校閲し直しても無視のまま残り、要確認に戻らない", async () => {
+  replies = { [CHECK]: { issues: [finding()] } };
+  let s: Story = await run(episode(RULE), proofread);
+  assert.equal(hasOpenIssues(s), true);
   s.chapters[0].issues[0].state = "ignored";
-  assert.equal((await run(s, { kind: "proofread", index: 0, scene: 0 })).chapters[0].issues.length, 0);
+  for (let k = 0; k < 3; k++) {
+    // 途中の校閲でモデルが挙げなくても、無視した記録は残る
+    replies = { [CHECK]: { issues: k === 1 ? [] : [finding()] } };
+    s = await run(s, k === 2 ? { kind: "proofread", index: 0 } : proofread);
+    assert.deepEqual(s.chapters[0].issues.map((x) => x.state), ["ignored"]);
+    assert.equal(hasOpenIssues(s), false);
+  }
+  // 本文が変わって引用がなくなれば、記録も消える
+  s.chapters[0].body = "太助が井戸で水を汲んだ。\n\nレオンは村を出た。";
+  replies = { [CHECK]: { issues: [] } };
+  assert.equal((await run(s, proofread)).chapters[0].issues.length, 0);
+});
+
+test("別の場面で無視した同じ文は、この場面では指摘する", async () => {
+  const e = episode(RULE, "村人Aが井戸で水を汲んだ。\n\n村人Aが井戸で水を汲んだ。");
+  replies = { [CHECK]: { issues: [finding()] } };
+  const s = await run(e, proofread);
+  s.chapters[0].issues[0].state = "ignored";
+  const t = await run(s, { kind: "proofread", index: 0, scene: 1 });
+  assert.deepEqual(t.chapters[0].issues.map((x) => [x.scene, x.state]), [[0, "ignored"], [1, undefined]]);
+});
+
+test("無視した括弧の指摘も、何度校閲し直しても残る", async () => {
+  const e = episode(undefined, "「我は竜だ」\n\nレオンは村を出た。");
+  e.shared!.speechRules = [{ who: "竜", bracket: "『』" }];
+  replies = { "話し手を判定": { lines: [{ id: 1, speaker: "竜" }] } };
+  let s: Story = await run(e, proofread);
+  assert.deepEqual(s.chapters[0].issues.map((x) => [x.quote, x.replacement]), [["「我は竜だ」", "『我は竜だ』"]]);
+  s.chapters[0].issues[0].state = "ignored";
+  // 章全体で校閲していたころの指摘(場面なし)でも引き継ぐ
+  delete s.chapters[0].issues[0].scene;
+  for (let k = 0; k < 3; k++) {
+    s = await run(s, { kind: "proofread", index: 0 });
+    assert.deepEqual(s.chapters[0].issues.map((x) => [x.state, x.scene]), [["ignored", 0]]);
+  }
+});
+
+test("決まり事を点検できなくても校閲は終え、点検できなかったことを要確認に残す", async () => {
+  for (const bad of ["これは JSON ではない", {}]) {
+    replies = { [CHECK]: bad };
+    const s = await run(episode(RULE), proofread);
+    assert.deepEqual(s.chapters[0].sceneProofread, [true, false]);
+    assert.deepEqual(s.chapters[0].issues.map((x) => x.problem), ["決まり事を点検できませんでした。もう一度校閲してください。"]);
+    assert.ok(hasOpenIssues(s) && s.logs.some((l) => l.includes("点検できませんでした")));
+    // 次に点検できれば消える
+    replies = { [CHECK]: { issues: [] } };
+    assert.equal((await run(s, proofread)).chapters[0].issues.length, 0);
+  }
+});
+
+test("本文にない引用は修正案を取り消し、前の場面の引用は指摘しない", async () => {
+  replies = { [CHECK]: { issues: [finding({ quote: "村人Cが井戸で水を汲んだ。" })] } };
+  let s: Story = await run(episode(RULE), proofread);
+  assert.equal(s.chapters[0].issues[0].replacement, "");
+  assert.match(s.chapters[0].issues[0].problem, /引用が本文と一致しない/);
+  s.chapters[0].issues[0].state = "ignored";
+  for (let k = 0; k < 2; k++) s = await run(s, proofread);
+  assert.equal(hasOpenIssues(s), false);
+  replies = { [CHECK]: { issues: [finding()] } };
+  assert.equal((await run(episode(RULE), { kind: "proofread", index: 0, scene: 1 })).chapters[0].issues.length, 0);
+});
+
+test("指定のセリフ・禁止事項のために守れない箇所は指摘せず、自動生成も止めない", async () => {
+  const body = "「村人Aを呼べ」と村人Bが言った。\n\nレオンは村を出た。";
+  const e = episode(RULE, body);
+  e.lines = ["「村人Aを呼べ」"];
+  e.forbidden = "主人公が名乗る";
+  const quote = "「村人Aを呼べ」と村人Bが言った。";
+  replies = { [CHECK]: { issues: [finding({ quote, replacement: "「太助を呼べ」と村人Bが言った。" })] } };
+  assert.equal(hasOpenIssues(await run(e, proofread)), false);
+  const user = promptOf(CHECK)!.user;
+  assert.ok(user.includes("【作者が指定したセリフ(一字も変えない)】\n- 「村人Aを呼べ」") && user.includes("主人公が名乗る"));
+  // 守れないと答えたものも出さない
+  replies = { [CHECK]: { issues: [finding({ quote, conflict: true, replacement: "" })] } };
+  assert.equal(hasOpenIssues(await run(e, proofread)), false);
+  // セリフの外が反していれば指摘する
+  replies = { [CHECK]: { issues: [finding({ quote, replacement: "「村人Aを呼べ」と次郎が言った。" })] } };
+  assert.equal(hasOpenIssues(await run(e, proofread)), true);
+  // 優先するものがない話では、守れないという答えを信じない
+  replies = { [CHECK]: { issues: [finding({ conflict: true })] } };
+  assert.equal(hasOpenIssues(await run(episode(RULE), proofread)), true);
+  assert.equal(onlyInLines("草原で村人Aが【草】と書いた。", "草原で", "", ["草"]), false);
+  assert.equal(onlyInLines("草原で村人Aが【草】と書いた。", "【草】", "", ["草"]), true);
+});
+
+test("セリフの括弧の決まりがあれば、括弧を変える修正案は取り消す", async () => {
+  const e = episode(RULE, "『村人Aよ』と竜が言った。\n\nレオンは村を出た。");
+  e.shared!.speechRules = [{ who: "竜", bracket: "『』" }];
+  const quote = "『村人Aよ』と竜が言った。";
+  for (const [replacement, kept] of [["「太助よ」と竜が言った。", ""], ["『太助よ』と竜が言った。", "『太助よ』と竜が言った。"]]) {
+    replies = { [CHECK]: { issues: [finding({ quote, replacement })] } };
+    assert.equal((await run(e, proofread)).chapters[0].issues[0].replacement, kept);
+  }
+  assert.match(promptOf(CHECK)!.user, /竜:必ず『』で書く/);
+});
+
+test("直す処理では、作者の指摘・指定のセリフ・禁止事項を決まり事より優先すると、決まり事の後に書く", () => {
+  const text = rulesForFix([RULE]);
+  const at = text.search(/作者の指摘・修正で正しくなった事実・指定のセリフ・禁止事項は、決まり事より優先する/);
+  assert.ok(at > text.indexOf(RULE));
+});
+
+test("場面の指摘の修正案は、同じ文のある別の場面を書き換えない", () => {
+  const issue = { quote: "村人Aが笑った。", problem: "", replacement: "太助が笑った。", applied: false };
+  const ch = { ...episode().chapters[0], body: "村人Aが笑った。\n\n村人Aが笑った。", issues: [{ ...issue, scene: 1 }, issue] };
+  assert.deepEqual(ch.issues.map((x) => countInScope(ch.body, x, x.quote)), [1, 2]);
+  applyIssue(ch, 0);
+  assert.equal(ch.body, "村人Aが笑った。\n\n太助が笑った。");
+  revertIssue(ch, 0);
+  assert.deepEqual([ch.body, ch.issues[0].applied], ["村人Aが笑った。\n\n村人Aが笑った。", false]);
+  // 場面のない指摘(章ごとの校閲)は、これまでどおり章の最初の箇所に当てる
+  applyIssue(ch, 1);
+  assert.equal(ch.body, "太助が笑った。\n\n村人Aが笑った。");
 });
 
 test("決まり事がなければ、校閲でモデルを余分に呼ばない", async () => {
@@ -150,5 +271,6 @@ test("指定のセリフを変える修正案と、禁止事項に当たる修�
 });
 
 test("読み取れない答えは指摘にしない", () => {
-  for (const raw of [null, {}, { issues: "x" }, { issues: [null, {}, finding({ quote: "" }), finding({ violates: "true" })] }]) assert.deepEqual(readRuleFindings(raw, [RULE]), []);
+  for (const raw of [null, {}, { issues: "x" }]) assert.equal(readRuleFindings(raw, [RULE]), null);
+  for (const raw of [{ issues: [] }, { issues: [null, {}, finding({ quote: "" }), finding({ violates: "true" })] }]) assert.deepEqual(readRuleFindings(raw, [RULE]), []);
 });

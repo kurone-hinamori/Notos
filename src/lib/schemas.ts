@@ -80,7 +80,7 @@ export const issuesSchema = obj({
 
 /** 物語全体での決まり事に反する箇所。rule は決まり事の番号(1始まり)。理由を書いてから、本当に反するかを答えさせる */
 export const ruleIssuesSchema = obj({
-  issues: arr(obj({ quote: str, rule: { type: "integer" }, problem: str, violates: { type: "boolean" }, replacement: str })),
+  issues: arr(obj({ quote: str, rule: { type: "integer" }, problem: str, violates: { type: "boolean" }, conflict: { type: "boolean" }, replacement: str })),
 });
 
 /** 短編集の共通の登場人物(と世界観)の案 */
