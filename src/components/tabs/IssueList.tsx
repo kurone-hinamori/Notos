@@ -46,7 +46,7 @@ export function IssueList(props: {
               <div className="grow">
                 <div>{it.problem}</div>
                 {it.quote && <div className="quote">「{it.quote}」</div>}
-                {(it.applied || hasFix(it)) && <div className="muted small-text">{it.applied ? "→ " : "修正案:"}{fixText(it)}</div>}
+                {(it.applied || hasFix(it)) && <div className="muted small-text">{it.applied ? "→ " : "修正案:"}{it.applied ? appliedText(body, it) : fixText(it)}</div>}
                 <div className="row wrap issue-actions">
                   {it.quote && (
                     <button className="small" onClick={() => props.locate(it.applied ? appliedText(body, it) : it.quote)}>

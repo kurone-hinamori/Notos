@@ -2,6 +2,7 @@
 // モデルを呼ぶ処理は pipeline.ts にあり、ここでは話の内容の書き換えだけを行う。
 import type { Anthology, Bible, Correction, EpisodeSnapshot, FixDraft, FixEdit, FixMode, ImpactReport, NoteFix, Story } from "../types";
 import { hasLine, newId, sameName, splitScenes, withoutBlankLines } from "./text";
+import { settleStatus } from "./issues";
 
 // ---------------------------------------------------------------- 共通の設定の経緯
 
@@ -118,10 +119,9 @@ export function locateEdit(scene: string, quote: string, offset?: number): numbe
   return at;
 }
 
-/** 場面の中の1箇所を置き換える。段落の中に空行を入れない(空行は場面の区切りなので) */
+/** 場面の中の1箇所を置き換える。修正案の中にも、前後の改行とのつなぎ目にも空行を入れない(空行は場面の区切りなので) */
 export function replaceIn(scene: string, at: number, quote: string, replacement: string): string {
-  const r = withoutBlankLines(replacement);
-  return scene.slice(0, at) + r + scene.slice(at + quote.length);
+  return withoutBlankLines(scene.slice(0, at) + replacement + scene.slice(at + quote.length));
 }
 
 /**
@@ -177,6 +177,7 @@ export function adoptDraft(s: Story, id: string): boolean {
   c.change = d.change;
   c.mode = d.mode;
   delete c.draft;
+  settleStatus(s);
   return true;
 }
 
@@ -226,6 +227,7 @@ export function revertCorrection(s: Story, id: string): boolean {
   for (const x of s.corrections ?? []) {
     if (x.state === "applied" && (x === c || (x.appliedAt ?? "") > (c.appliedAt ?? ""))) x.state = "reverted";
   }
+  settleStatus(s);
   return true;
 }
 

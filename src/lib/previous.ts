@@ -1,4 +1,5 @@
 import type { Chapter, Story } from "../types";
+import { settleStatus } from "./issues";
 
 /** 章の中身のうち、書き直すと変わるもの */
 const CHAPTER_KEYS = ["body", "sceneDone", "digest", "proofread", "sceneProofread", "issues"] as const;
@@ -41,11 +42,14 @@ export function keepChapter(c: Chapter) {
   c.previous = pick(c, CHAPTER_KEYS);
 }
 
-export function swapChapter(c: Chapter) {
-  const prev = c.previous;
+export function swapChapter(s: Story, ci: number) {
+  const c = s.chapters[ci];
+  const prev = c?.previous;
   if (!prev) return;
   c.previous = c.body ? pick(c, CHAPTER_KEYS) : undefined;
   Object.assign(c, structuredClone(prev));
   // 場面ごとの控えは、入れ替える前の本文のもの
   delete c.previousScenes;
+  // 決まり事を点検できなかった記録が戻ることも、なくなることもある
+  settleStatus(s);
 }

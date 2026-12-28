@@ -5,10 +5,12 @@ import type { Anthology, Correction, Settings, Story } from "../src/types.ts";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
 import { parseRules, quotesInLines, readRuleFindings, rulesBlock, rulesForFix, sameBrackets } from "../src/lib/rules.ts";
 import { conceptRequestFor, duplicateAnthology, hasOpenIssues, sharedContextFor } from "../src/lib/anthology.ts";
-import { applyIssue, countInScope, hasFix, isWhole, onlyUnchecked, revertIssue, setIssueState } from "../src/lib/issues.ts";
-import { splitScenes } from "../src/lib/text.ts";
+import { applyIssue, countInScope, appliedText, hasFix, isWhole, onlyUnchecked, revertIssue, sceneOfIssue, setIssueState } from "../src/lib/issues.ts";
+import { splitScenes, withoutBlankLines } from "../src/lib/text.ts";
+import { applyEdits } from "../src/lib/correction.ts";
+import { swapChapter } from "../src/lib/previous.ts";
 import { createAnthology } from "../src/lib/storage.ts";
-import { generateCast, generateEntries, pullConcept, runTask, type Ctx, type Task } from "../src/lib/pipeline.ts";
+import { generateCast, generateEntries, historyKeyOf, pullConcept, runTask, swapScene, type Ctx, type Task } from "../src/lib/pipeline.ts";
 import {
   bibleUpdatePrompt, castChangesPrompt, digestPrompt, fixEditsPrompt, fixPassagePrompt, fixPlanPrompt, fixSuggestPrompt,
   impactOutlinePrompt, impactPrompt, insertLinePrompt, revisionRules,
@@ -304,12 +306,80 @@ test("校閲し直しの途中で止めても、点検できなかった記録�
   assert.deepEqual(s.chapters[0].issues.map((x) => x.unchecked), [true]);
 });
 
+const mark = (scene?: number) => ({ quote: "", problem: "点検できませんでした", replacement: "", applied: false, unchecked: true as const, ...(scene === undefined ? {} : { scene }) });
+
+test("点検のやり直しだけかは要約もみて、経緯のもとの内容が変われば目印も変わる", () => {
+  const e = episode(RULE);
+  Object.assign(e.chapters[0], { proofread: true, issues: [mark(0), finding({ applied: false, scene: 0 })] });
+  assert.equal(onlyUnchecked(e), true);
+  const key = historyKeyOf(e, ["レオン"]);
+  assert.equal(historyKeyOf(structuredClone(e), ["レオン"]), key);
+  assert.notEqual(historyKeyOf(e, ["レオン", "太助"]), key);
+  // 点検に失敗した後に修正案を当てると、校閲済みのままでも目印が変わる
+  applyIssue(e.chapters[0], 1);
+  assert.equal(onlyUnchecked(e), true);
+  assert.notEqual(historyKeyOf(e, ["レオン"]), key);
+  e.chapters[0].digest = "";
+  assert.equal(onlyUnchecked(e), false);
+});
+
+test("もうない場面や、場面の決まっていない点検の記録も、次の生成で片付く", async () => {
+  replies = { [CHECK]: { issues: [] } };
+  for (const [issue, checks] of [[mark(2), 0], [mark(), 2]] as const) {
+    calls = [];
+    const e = episode(RULE);
+    // 構成は3場面だが、本文は2場面しかない
+    Object.assign(e.chapters[0], { beats: ["一", "二", "三"], sceneDone: 3, sceneProofread: [true, true, false], issues: [issue] });
+    assert.equal(isWhole(e), false);
+    const s = await run(e, { kind: "all" });
+    assert.deepEqual([s.status, s.chapters[0].issues.length, calls.length], ["done", 0, checks]);
+  }
+  // 画面では「場面を特定できない指摘」に出る
+  const scenes = splitScenes(BODY);
+  assert.deepEqual([mark(2), mark(1), mark(), { ...mark(), quote: "レオンは村を出た。" }].map((x) => sceneOfIssue(x, scenes)), [-1, 1, -1, 1]);
+});
+
+test("1つ前と入れ替えて点検できなかった記録が戻れば、完成のままにしない", () => {
+  const e = episode(RULE);
+  e.status = "done";
+  Object.assign(e.chapters[0], { proofread: true, previousScenes: { 0: { text: "前の本文。", digest: "", issues: [mark(0)] } } });
+  swapScene(e, 0, 0);
+  assert.deepEqual([e.status, e.chapters[0].body], ["producing", "前の本文。\n\nレオンは村を出た。"]);
+  const f = episode(RULE);
+  f.status = "done";
+  f.chapters[0].proofread = true;
+  const { body, sceneDone, digest, proofread: p } = f.chapters[0];
+  f.chapters[0].previous = { body, sceneDone, digest, proofread: p, issues: [mark()] };
+  swapChapter(f, 0);
+  assert.equal(f.status, "producing");
+  swapChapter(f, 0);
+  assert.equal(f.status, "done");
+});
+
+test("空行を除くとき、改行の種類が混じっていても CR を残さず、つなぎ目にも空行を作らない", () => {
+  assert.equal(withoutBlankLines("A\r\n\r\nB\n \r\n\nC"), "A\nB\nC");
+  const r = applyEdits("一。\n二。\n三。", [{ quote: "二。", replacement: "\n弐。\n", scene: 0 }], []);
+  assert.equal(r.body, "一。\n弐。\n三。");
+});
+
+test("以前の適用済みの指摘は、本文に入っている文字列を示す", () => {
+  const it = { quote: "村人A", problem: "", replacement: "太助 ", applied: true, scene: 0 };
+  assert.deepEqual([appliedText("太助 が来た。", it), appliedText("太助が来た。", it)], ["太助", "太助"]);
+  const old = { ...it, replacement: "太助。\n\n次郎。" };
+  assert.equal(appliedText("太助。\n次郎。", old), "太助。\n次郎。");
+});
+
 test("本文に場面のない章は、書き終えたとみなさない", () => {
   const e = episode();
   e.chapters[0].proofread = true;
   assert.equal(isWhole(e), true);
   e.chapters[0].body = " \n";
   assert.equal(isWhole(e), false);
+  // 短編集・連載の話は、場面が構成より少なければそろっていない。長編の章は区切りを変えられるのでみない
+  e.chapters[0].body = "1場面だけ。";
+  assert.equal(isWhole(e), false);
+  delete e.form;
+  assert.equal(isWhole(e), true);
 });
 
 test("指定のセリフ・禁止事項のために守れない箇所は指摘せず、自動生成も止めない", async () => {
@@ -342,7 +412,14 @@ test("指定のセリフの中かどうかは、引用の出てくる所すべ�
   assert.deepEqual(at("門の前に、村人A、来たる。", "村人A", "村人A"), [false]);
   assert.deepEqual(at("「昨日、村人Aが来たよ」", "村人A", "村人A"), [false]);
   assert.deepEqual(at("「昨日、村人A、来たよ」\n「おや、村人A？」", "村人A", "村人A"), [false, false]);
-  assert.deepEqual(at("「ねえ、『鍵』は？ 村人Aを呼べ！」", "村人A", "村人Aを呼べ"), [false]);
+  // 文になっているセリフは、長いセリフの中で前後が切れていれば、指定のセリフとみなす
+  assert.deepEqual(at("「ねえ、『鍵』は？ 村人Aを呼べ！」", "村人A", "村人Aを呼べ"), [true]);
+  assert.deepEqual(at("「早く村人Aを呼べと言った」\n門の前に、村人Aを呼べ、とある。", "村人A", "村人Aを呼べ"), [false, false]);
+  assert.deepEqual(at("「昨日、町はずれの男、来たよ」", "町はずれの男", "町はずれの男"), [false]);
+  // 内部の句読点と空白の違いも許す。行や括弧をまたぐものは別の言葉
+  assert.deepEqual(at("「村人A……待ってくれ！」", "村人A", "村人A、待ってくれ"), [true]);
+  assert.deepEqual(at("「おい、村人A　待ってくれ！」", "村人A", "村人A、待ってくれ"), [true]);
+  assert.deepEqual(at("「村人A」\n「待ってくれ」", "村人A", "村人A、待ってくれ"), [false]);
   // 前後の句読点と空白の違いは、指定のセリフとみなす
   assert.deepEqual(at("「……村人Aを呼べ！」と叫んだ。", "村人A", "村人Aを呼べ"), [true]);
   // 種類の違う括弧の組は、セリフとみなさない

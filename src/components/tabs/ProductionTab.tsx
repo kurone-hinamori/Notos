@@ -1,7 +1,7 @@
 import type { Story } from "../../types";
 import type { RunState } from "../../hooks";
 import type { Task } from "../../lib/pipeline";
-import { sceneProofreadOf } from "../../lib/issues";
+import { isUnchecked, sceneProofreadOf } from "../../lib/issues";
 import type { Mutate } from "../StoryDetail";
 import { storyChars } from "../../lib/text";
 import { Section } from "../ui";
@@ -46,18 +46,21 @@ export function ProductionTab(props: {
   const sceneCount = story.chapters.reduce((n, c) => n + c.beats.length, 0);
   const scenesWritten = story.chapters.reduce((n, c) => n + Math.min(c.sceneDone, c.beats.length), 0);
   const scenesProofread = story.chapters.reduce((n, c) => n + sceneProofreadOf(c).slice(0, c.beats.length).filter(Boolean).length, 0);
+  // 校閲は済んでも、決まり事を点検できていない所が残っていれば、済みにしない
+  const unchecked = story.chapters.reduce((n, c) => n + c.issues.filter(isUnchecked).length, 0);
+  const uncheckedNote = unchecked ? `(決まり事の点検が${unchecked}か所残っています)` : "";
   const steps: [string, boolean, string][] = short
     ? [
         ["設定資料", story.bible.generated, story.bible.generated ? "作成済み" : "未作成"],
         ["場面構成", sceneCount > 0, sceneCount ? `${sceneCount}場面` : "未作成"],
         ["本文の執筆", sceneCount > 0 && scenesWritten === sceneCount, sceneCount ? `${scenesWritten}/${sceneCount}場面` : "-"],
-        ["校閲・整合性チェック", sceneCount > 0 && scenesProofread === sceneCount, sceneCount ? `${scenesProofread}/${sceneCount}場面` : "-"],
+        ["校閲・整合性チェック", sceneCount > 0 && scenesProofread === sceneCount && !unchecked, sceneCount ? `${scenesProofread}/${sceneCount}場面${uncheckedNote}` : "-"],
       ]
     : [
         ["設定資料", story.bible.generated, story.bible.generated ? "作成済み" : "未作成"],
         ["章構成", story.chapters.length > 0, story.chapters.length ? `${story.chapters.length}章` : "未作成"],
         ["本文の執筆", story.chapters.length > 0 && written === story.chapters.length, story.chapters.length ? `${written}/${story.chapters.length}章` : "-"],
-        ["校閲・整合性チェック", story.chapters.length > 0 && proofread === story.chapters.length, story.chapters.length ? `${proofread}/${story.chapters.length}章` : "-"],
+        ["校閲・整合性チェック", story.chapters.length > 0 && proofread === story.chapters.length && !unchecked, story.chapters.length ? `${proofread}/${story.chapters.length}章${uncheckedNote}` : "-"],
       ];
   const outlineName = short ? "場面構成" : "章構成";
   const unit = short ? "場面" : "章";

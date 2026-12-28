@@ -266,6 +266,8 @@ export interface Story {
   corrections?: Correction[];
   /** 前の話の修正の影響を確認した結果(最後に確認したもの) */
   impact?: ImpactReport;
+  /** 共通の設定の経緯をまとめたときの、もとの内容の目印(同じ内容から経緯をまとめ直さないため) */
+  historyKey?: string;
   /** 構成や話を作り直す前の内容(1つ前だけ) */
   previous?: Pick<Story, "title" | "tagline" | "genre" | "synopsis" | "characters" | "bible" | "chapters" | "status" | "corrections" | "impact">;
 }

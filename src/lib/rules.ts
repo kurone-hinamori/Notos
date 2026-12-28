@@ -2,6 +2,8 @@
 // 禁止事項(その話・章で書かない行為)と違い、「モブにも名前を付けること」のような、することの決まりも書ける。
 // (外部に依存しないので、tests/ から node で直接テストできる)
 
+import { coreRanges } from "./text";
+
 /** 決まり事の入力(1行に1つ)を項目に分ける。文で書くものなので、読点では区切らない */
 export function parseRules(text: string | undefined): string[] {
   const items = (text ?? "")
@@ -58,21 +60,46 @@ const CLOSE = "」』】";
 const PAUSE = /[ \t　、。,.，．!?！？…‥・―—〜～]/;
 
 /**
- * 本文の中で、指定のセリフ(cores は括弧の中の言葉)が話されている範囲。囲んでいる括弧も含める。
- * 地の文や、別のセリフの一部(「昨日、村人A、来たよ」の「村人A」)と取り違えないよう、同じ種類の括弧の中身が指定のセリフだけのものをみる
- * (前後の句読点と空白の違いは許す。2字以下のセリフは、括弧にじかに囲まれたものだけ)。
+ * 指定のセリフが、名前だけの語ではなく文になっているか。「村人Aを呼べ」「村人A……待ってくれ」は文、「村人A」「町はずれの男」は語とみなす。
+ * ひらがなで終わり、途中に助詞か句読点のあるものだけを文とする(迷うものは語とみなし、違反を見逃さない側に倒す)。
+ */
+const isSentence = (core: string) => /[^ぁ-ん\s][をがはもにへで].*[ぁ-ん]$|[、。,!?！？…‥].*[ぁ-ん]$/.test(core.replace(/[\s　、。,.，．!?！？…‥・―—〜～]+$/, ""));
+
+/** start〜end が、同じ行の、開きと閉じの種類がそろった括弧の中にあるか */
+function inBrackets(body: string, start: number, end: number): boolean {
+  const open: { kind: number; at: number }[] = [];
+  for (let k = body.lastIndexOf("\n", start - 1) + 1; k < body.length && body[k] !== "\n"; k++) {
+    if (OPEN.includes(body[k])) open.push({ kind: OPEN.indexOf(body[k]), at: k });
+    else if (CLOSE.includes(body[k])) {
+      const last = open.pop();
+      if (!last || last.kind !== CLOSE.indexOf(body[k])) return false;
+      if (last.at < start && k >= end) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 本文の中で、指定のセリフ(cores は括弧の中の言葉)が話されている範囲。空白と句読点の違いは許す(hasLine と同じ)。
+ * - 同じ種類の括弧の中身が指定のセリフだけのもの(囲んでいる括弧も含める)。2字以下のセリフは、括弧にじかに囲まれたものだけ
+ * - 指定のセリフが文なら、長いセリフの中で前後が切れているもの(「ねえ、村人Aを呼べ！」)も含める。
+ *   名前だけの語は、別のセリフの一部(「昨日、村人A、来たよ」)と区別できないので含めない
  */
 function lineSpans(body: string, cores: string[]): [number, number][] {
   const out: [number, number][] = [];
   for (const core of cores.filter(Boolean)) {
     const loose = [...core].length > 2;
-    for (let i = body.indexOf(core); i >= 0; i = body.indexOf(core, i + 1)) {
-      let open = i - 1;
-      let close = i + core.length;
+    for (const [start, end] of coreRanges(body, core)) {
+      // 行や括弧をまたいでつながったものは、別々の言葉
+      if (/[\n「」『』【】]/.test(body.slice(start, end))) continue;
+      let open = start - 1;
+      let close = end;
       while (loose && open >= 0 && PAUSE.test(body[open])) open--;
       while (loose && close < body.length && PAUSE.test(body[close])) close++;
-      const kind = open < 0 ? -1 : OPEN.indexOf(body[open]);
-      if (kind >= 0 && body[close] === CLOSE[kind]) out.push([open, close + 1]);
+      const opened = open >= 0 && OPEN.includes(body[open]);
+      const closed = close < body.length && CLOSE.includes(body[close]);
+      if (opened && closed && OPEN.indexOf(body[open]) === CLOSE.indexOf(body[close])) out.push([open, close + 1]);
+      else if (isSentence(core) && (opened || open < start - 1) && (closed || close > end) && inBrackets(body, start, end)) out.push([start, end]);
     }
   }
   return out;

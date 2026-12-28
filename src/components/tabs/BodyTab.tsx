@@ -56,7 +56,7 @@ export function BodyTab(props: { story: Story; mutate: Mutate; start: (t: Task) 
             この章を再生成
           </button>
           {ch.previous && (
-            <button disabled={running} title="書き直す前の本文と入れ替えます。もう一度押すと、今の本文に戻ります" onClick={() => mutate((s) => swapChapter(s.chapters[ci]))}>
+            <button disabled={running} title="書き直す前の本文と入れ替えます。もう一度押すと、今の本文に戻ります" onClick={() => mutate((s) => swapChapter(s, ci))}>
               1つ前と入れ替える
             </button>
           )}

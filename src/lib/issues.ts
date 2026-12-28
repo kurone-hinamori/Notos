@@ -20,6 +20,13 @@ export const fixText = (it: Issue) => (it.scene === undefined ? it.replacement :
 /** 当てると本文が変わる修正案があるか(空白だけのもの、引用と同じものは修正案とみなさない) */
 export const hasFix = (it: Issue) => !!it.replacement.trim() && fixText(it) !== it.quote;
 
+/** 指摘がどの場面のものか。場面ごとに校閲する前の指摘は、引用の場所から決める。見つからない・その場面がもうないときは -1 */
+export function sceneOfIssue(it: Issue, scenes: string[]): number {
+  if (it.scene !== undefined) return it.scene < scenes.length ? it.scene : -1;
+  const q = it.applied ? it.replacement : it.quote;
+  return q ? scenes.findIndex((s) => s.includes(q)) : -1;
+}
+
 /** 当てた修正案の、本文での文字列(校閲で自動で当てたものは、モデルの答えのまま入っていることがある) */
 export const appliedText = (body: string, it: Issue) => (countInScope(body, it, fixText(it)) ? fixText(it) : it.replacement);
 
@@ -57,11 +64,13 @@ export const isWhole = (s: Story) =>
   s.chapters.every((c) => {
     const n = splitScenes(c.body).length;
     const proofread = c.proofread || (s.form === "short" && sceneProofreadOf(c).slice(0, n).every(Boolean));
+    // 短編集・連載の話は、構成の場面が本文にそろっているかもみる(長編の章は、利用者が場面の区切りを自由に変えられるのでみない)
+    if (s.form === "short" && n < c.beats.length) return false;
     return n > 0 && c.beats.length > 0 && c.sceneDone >= c.beats.length && proofread;
   });
 
-/** 残りが決まり事の点検のやり直しだけか(本文は変わらないので、経緯をまとめ直さなくてよい) */
-export const onlyUnchecked = (s: Story) => s.bible.generated && isWhole(s) && hasUnchecked(s);
+/** 残りが決まり事の点検のやり直しだけか(要約がなければ、要約と設定資料への反映もやり直す) */
+export const onlyUnchecked = (s: Story) => s.bible.generated && isWhole(s) && s.chapters.every((c) => c.digest) && hasUnchecked(s);
 
 /** 校閲や指摘の扱いが変わった後の、話の状態。点検できていない所が残っていれば執筆中、残らず最後までそろっていれば完成にする */
 export function settleStatus(s: Story) {

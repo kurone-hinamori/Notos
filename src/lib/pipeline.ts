@@ -253,6 +253,9 @@ export async function generateCast(
   };
 }
 
+/** 経緯をまとめるときにモデルへ渡す内容(本文・設定資料への追記・対象の名前)の目印 */
+export const historyKeyOf = (s: Story, names: string[]) => bodyKey(castChangesPrompt(s, names).map((m) => m.content).join("\n"));
+
 /** 1話の本文から、共通の登場人物に起きた変化を抜き出す */
 export async function summarizeCastChanges(ctx: Ctx, names: string[]): Promise<{ name: string; change: string }[]> {
   const r = await chatJson<{ changes: { name: string; change: string }[] }>(ctx.settings, {
@@ -1146,10 +1149,23 @@ async function proofreadChapter(ctx: Ctx, ci: number, pendingOnly: boolean) {
 
 /** 校閲は済んだのに決まり事を点検できなかった所の、点検だけをやり直す(校閲の自動修正を二度かけないため。校閲前の場面は校閲で点検する) */
 async function recheckRules(ctx: Ctx, ci: number) {
+  if (sceneMode(ctx.get())) {
+    // 場面の決まっていない記録は、校閲済みの場面それぞれの記録に置き換える(そのままでは、どの場面の校閲でも片付かない)
+    ctx.update((s) => {
+      const c = s.chapters[ci];
+      const whole = c.issues.find((x) => isUnchecked(x) && x.scene === undefined);
+      if (!whole) return;
+      const done = sceneProofreadOf(c);
+      const missing = splitScenes(c.body).map((_, si) => si).filter((si) => done[si] && !c.issues.some((x) => isUnchecked(x) && x.scene === si));
+      c.issues = [...c.issues.filter((x) => !isUnchecked(x) || x.scene !== undefined), ...missing.map((scene) => ({ ...whole, scene }))];
+    });
+  }
   const ch = ctx.get().chapters[ci];
+  const n = splitScenes(ch.body).length;
   const done = sceneProofreadOf(ch);
   for (const { scene } of ch.issues.filter(isUnchecked)) {
-    if (scene === undefined ? ch.proofread : done[scene] !== false) await checkRules(ctx, ci, scene, ignoredIssues(ctx.get(), ci, scene));
+    // もうない場面の記録は、点検する本文がないので消える
+    if (scene === undefined ? ch.proofread : scene >= n || done[scene]) await checkRules(ctx, ci, scene, ignoredIssues(ctx.get(), ci, scene));
   }
 }
 
@@ -1536,8 +1552,9 @@ async function stepImpact(ctx: Ctx, source: ImpactReport["source"]) {
 // ---------------------------------------------------------------- 実行
 
 /** 書き直した場面と、その1つ前を入れ替える(もう一度呼ぶと元に戻る) */
-export function swapScene(ch: Chapter, si: number) {
-  const prev = ch.previousScenes?.[si];
+export function swapScene(s: Story, ci: number, si: number) {
+  const ch = s.chapters[ci];
+  const prev = ch?.previousScenes?.[si];
   if (!prev?.text) return;
   const now = { text: splitScenes(ch.body)[si] ?? "", digest: ch.digest, issues: structuredClone(ch.issues.filter((x) => x.scene === si)) };
   const done = sceneProofreadOf(ch);
@@ -1548,6 +1565,8 @@ export function swapScene(ch: Chapter, si: number) {
   ch.digest = prev.digest;
   ch.issues = [...ch.issues.filter((x) => x.scene !== si), ...structuredClone(prev.issues)];
   ch.previousScenes![si] = now;
+  // 決まり事を点検できなかった記録が戻れば、完成のままにしない
+  settleStatus(s);
 }
 
 function resetChapter(ch: Chapter) {

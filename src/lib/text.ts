@@ -76,7 +76,7 @@ export function splitScenes(body: string): string[] {
 }
 
 /** 空行(空白だけの行も含む)を取り除く。場面の区切りと同じ数え方をするので、結果が splitScenes で分かれることはない */
-export const withoutBlankLines = (text: string) => text.replace(/\n\s*\n/g, "\n");
+export const withoutBlankLines = (text: string) => text.replace(/\r?\n\s*\n/g, "\n");
 
 /** 本文の si 番目の場面を置き換える(場面がまだなければ末尾に足す) */
 export function replaceScene(body: string, si: number, text: string): string {
@@ -204,7 +204,23 @@ export function lineBracketOk(body: string, line: string): boolean | null {
 }
 
 /** 空白と、句読点・記号・括弧の違いを無視して比べるための正規化 */
-const squash = (s: string) => s.replace(/[\s　、。,.，．!?！？…‥・･―—─\-~〜～「」『』【】（）()]/g, "");
+const NOISE = /[\s　、。,.，．!?！？…‥・･―—─\-~〜～「」『』【】（）()]/g;
+const squash = (s: string) => s.replace(NOISE, "");
+
+/** 空白と句読点・記号の違いを除いて、本文で core が現れる範囲(もとの本文での位置)。2文字以下のものは、そのままの形だけを探す */
+export function coreRanges(body: string, core: string): [number, number][] {
+  const out: [number, number][] = [];
+  const key = squash(core);
+  if ([...key].length <= 2) {
+    if (key) for (let i = body.indexOf(core); i >= 0; i = body.indexOf(core, i + 1)) out.push([i, i + core.length]);
+    return out;
+  }
+  const at: number[] = [];
+  for (let i = 0; i < body.length; i++) if (squash(body[i])) at.push(i);
+  const text = squash(body);
+  for (let i = text.indexOf(key); i >= 0; i = text.indexOf(key, i + 1)) out.push([at[i], at[i + key.length - 1] + 1]);
+  return out;
+}
 
 /**
  * 本文の中で指定のセリフが現れる位置(正規化した本文での位置)。無ければ -1。
