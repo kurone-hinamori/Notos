@@ -3,7 +3,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import type { Anthology, Correction, Settings, Story } from "../src/types.ts";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
-import { onlyInLines, parseRules, readRuleFindings, rulesBlock, rulesForFix } from "../src/lib/rules.ts";
+import { parseRules, quotesInLines, readRuleFindings, rulesBlock, rulesForFix, sameBrackets } from "../src/lib/rules.ts";
 import { conceptRequestFor, duplicateAnthology, hasOpenIssues, sharedContextFor } from "../src/lib/anthology.ts";
 import { applyIssue, countInScope, revertIssue } from "../src/lib/issues.ts";
 import { createAnthology } from "../src/lib/storage.ts";
@@ -176,7 +176,7 @@ test("決まり事を点検できなくても校閲は終え、点検できな�
   for (const bad of ["これは JSON ではない", {}]) {
     replies = { [CHECK]: bad };
     const s = await run(episode(RULE), proofread);
-    assert.deepEqual(s.chapters[0].sceneProofread, [true, false]);
+    assert.deepEqual(s.chapters[0].sceneProofread, [false, false]);
     assert.deepEqual(s.chapters[0].issues.map((x) => x.problem), ["決まり事を点検できませんでした。もう一度校閲してください。"]);
     assert.ok(hasOpenIssues(s) && s.logs.some((l) => l.includes("点検できませんでした")));
     // 次に点検できれば消える
@@ -192,9 +192,56 @@ test("本文にない引用は修正案を取り消し、前の場面の引用�
   assert.match(s.chapters[0].issues[0].problem, /引用が本文と一致しない/);
   s.chapters[0].issues[0].state = "ignored";
   for (let k = 0; k < 2; k++) s = await run(s, proofread);
-  assert.equal(hasOpenIssues(s), false);
+  assert.deepEqual([hasOpenIssues(s), s.chapters[0].issues.length], [false, 1]);
+  // 本文が変わったら、無視の記録は引き継がない
+  replies = { [CHECK]: { issues: [] } };
+  s.chapters[0].body = s.chapters[0].body.replace("おはよう", "こんばんは");
+  assert.equal((await run(s, proofread)).chapters[0].issues.length, 0);
   replies = { [CHECK]: { issues: [finding()] } };
   assert.equal((await run(episode(RULE), { kind: "proofread", index: 0, scene: 1 })).chapters[0].issues.length, 0);
+  // 後の場面の本文は渡していないので、黙って外さず、引用が一致しない指摘として残す
+  replies = { [CHECK]: { issues: [finding({ quote: "レオンは村を出た。" })] } };
+  assert.match((await run(episode(RULE), proofread)).chapters[0].issues[0].problem, /引用が本文と一致しない/);
+});
+
+test("場面の記録がない無視した指摘は、引用のある場面が引き継ぎ、引用がなくなれば消える", async () => {
+  const old = (quote: string) => ({ quote, problem: `決まり事「${RULE}」:名前がない`, replacement: "", applied: false, state: "ignored" as const });
+  const e = episode(RULE);
+  e.chapters[0].issues = [old("「おはよう」と村人Bが言った。"), old("もうない文。")];
+  replies = { [CHECK]: { issues: [finding({ quote: "「おはよう」と村人Bが言った。" })] } };
+  let s: Story = e;
+  for (let k = 0; k < 2; k++) {
+    // 2つめの場面では、前の場面の引用なので出さない
+    s = await run(s, { kind: "proofread", index: 0 });
+    assert.deepEqual(s.chapters[0].issues.map((x) => [x.quote, x.state, x.scene]), [["「おはよう」と村人Bが言った。", "ignored", 0]]);
+  }
+  // 場面だけの校閲で、設定との照合の自動修正が引用を消したときも残らない
+  const f = episode(RULE);
+  f.chapters[0].issues = [old("村人Aが井戸で水を汲んだ。")];
+  replies = { [CHECK]: { issues: [] }, "矛盾を点検": { issues: [{ quote: "村人Aが井戸で水を汲んだ。", problem: "川", replacement: "村人Aが川で水を汲んだ。" }] } };
+  const t = await run(f, proofread);
+  assert.ok(t.chapters[0].body.startsWith("村人Aが川で"));
+  assert.deepEqual(t.chapters[0].issues.map((x) => x.state), [undefined]);
+});
+
+test("決まり事を点検できなかった話は完成にせず、もう一度生成を始めるとその場面だけ校閲し直す", async () => {
+  const broken = async () => {
+    replies = { [CHECK]: "これは JSON ではない" };
+    const e = episode(RULE);
+    e.chapters[0].sceneProofread = [false, true];
+    return run(e, { kind: "all" });
+  };
+  const s = await broken();
+  assert.deepEqual([s.status, s.chapters[0].sceneProofread, hasOpenIssues(s)], ["producing", [false, true], true]);
+  calls = [];
+  replies = { [CHECK]: { issues: [] } };
+  const t = await run(s, { kind: "all" });
+  assert.deepEqual([t.status, t.chapters[0].proofread, hasOpenIssues(t)], ["done", true, false]);
+  assert.equal(calls.filter((c) => c.system.includes(CHECK)).length, 1);
+  // 手で校閲し直しても完成になる
+  const u = await broken();
+  replies = { [CHECK]: { issues: [] } };
+  assert.equal((await run(u, proofread)).status, "done");
 });
 
 test("指定のセリフ・禁止事項のために守れない箇所は指摘せず、自動生成も止めない", async () => {
@@ -216,8 +263,28 @@ test("指定のセリフ・禁止事項のために守れない箇所は指摘�
   // 優先するものがない話では、守れないという答えを信じない
   replies = { [CHECK]: { issues: [finding({ conflict: true })] } };
   assert.equal(hasOpenIssues(await run(episode(RULE), proofread)), true);
-  assert.equal(onlyInLines("草原で村人Aが【草】と書いた。", "草原で", "", ["草"]), false);
-  assert.equal(onlyInLines("草原で村人Aが【草】と書いた。", "【草】", "", ["草"]), true);
+});
+
+test("指定のセリフの中かどうかは、引用の出てくる所すべてで、セリフとして話されているものだけをみる", () => {
+  const at = (body: string, quote: string, core: string, replacement = "") => quotesInLines(body, quote, replacement, [core]);
+  assert.deepEqual(at("草原で村人Aが【草】と書いた。", "草", "草"), [false, true]);
+  // 前の行に指定のセリフ、後ろの地の文に違反がある
+  assert.deepEqual(at("「村人A」\n村人Aが来た。", "村人A", "村人A", "太助"), [true, false]);
+  // 地の文や、別のセリフの一部は、3字以上でも指定のセリフとみなさない
+  assert.deepEqual(at("門の前に、村人A、来たる。", "村人A", "村人A"), [false]);
+  assert.deepEqual(at("「昨日、村人Aが来たよ」", "村人A", "村人A"), [false]);
+  // 句読点の違いや、長いセリフの中の1文は、指定のセリフとみなす
+  assert.deepEqual(at("「ねえ、『鍵』は？ 村人Aを呼べ！」", "村人A", "村人Aを呼べ"), [true]);
+  assert.deepEqual(at("雨だった。", "村人A", "村人A"), []);
+});
+
+test("指定のセリフの後ろの地の文にも違反があれば、指摘は残し、セリフを変える修正案は取り消す", async () => {
+  const e = episode(RULE, "「村人A」\n門の前に村人Aが来た。\n\nレオンは村を出た。");
+  e.lines = ["「村人A」"];
+  replies = { [CHECK]: { issues: [finding({ quote: "村人A", replacement: "太助" })] } };
+  const s = await run(e, proofread);
+  assert.deepEqual(s.chapters[0].issues.map((x) => [x.quote, x.replacement]), [["村人A", ""]]);
+  assert.match(s.chapters[0].issues[0].problem, /指定のセリフを変えてしまう/);
 });
 
 test("セリフの括弧の決まりがあれば、括弧を変える修正案は取り消す", async () => {
@@ -229,6 +296,8 @@ test("セリフの括弧の決まりがあれば、括弧を変える修正案�
     assert.equal((await run(e, proofread)).chapters[0].issues[0].replacement, kept);
   }
   assert.match(promptOf(CHECK)!.user, /竜:必ず『』で書く/);
+  // 数が同じでも、並びが入れ替われば違うものとする
+  assert.ok(!sameBrackets("「あ」『い』", "『あ』「い」") && sameBrackets("「あ」『い』", "「う」と『え』"));
 });
 
 test("直す処理では、作者の指摘・指定のセリフ・禁止事項を決まり事より優先すると、決まり事の後に書く", () => {
@@ -245,6 +314,14 @@ test("場面の指摘の修正案は、同じ文のある別の場面を書き�
   assert.equal(ch.body, "村人Aが笑った。\n\n太助が笑った。");
   revertIssue(ch, 0);
   assert.deepEqual([ch.body, ch.issues[0].applied], ["村人Aが笑った。\n\n村人Aが笑った。", false]);
+  // 修正案が空なら何もせず、空行の入った修正案でも場面の数は変わらない
+  const odd = { ...ch, issues: [{ ...issue, scene: 0, replacement: "" }, { ...issue, scene: 0, replacement: "太助が来た。\n\n太助が笑った。" }] };
+  applyIssue(odd, 0);
+  assert.deepEqual([odd.body, odd.issues[0].applied], [ch.body, false]);
+  applyIssue(odd, 1);
+  assert.equal(odd.body, "太助が来た。\n太助が笑った。\n\n村人Aが笑った。");
+  revertIssue(odd, 1);
+  assert.equal(odd.body, ch.body);
   // 場面のない指摘(章ごとの校閲)は、これまでどおり章の最初の箇所に当てる
   applyIssue(ch, 1);
   assert.equal(ch.body, "太助が笑った。\n\n村人Aが笑った。");

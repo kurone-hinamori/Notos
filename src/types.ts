@@ -77,6 +77,8 @@ export interface Issue {
   state?: "done" | "ignored";
   /** 場面ごとに校閲した場合の、指摘のある場面(0始まり)。未設定は章全体の指摘 */
   scene?: number;
+  /** 引用が本文と一致しない指摘:点検したときの本文の目印(本文が変わったら、無視の記録を引き継がない) */
+  bodyKey?: string;
 }
 
 export interface Chapter {

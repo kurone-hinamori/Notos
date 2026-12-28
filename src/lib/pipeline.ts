@@ -37,7 +37,7 @@ import {
 } from "./prompts";
 import { applyEdits, bodyKey, clearCorrections, findCorrection, strayLatin, keepsLines, locateEdit, modeOf, outlineChanges, applyNotes, sceneOf, sceneOfQuote } from "./correction";
 import { changedTermSentences, decideIssue, dropsMention, overlaps, planJudgement, readVerdicts, termsOf, type IssueDecision, type JudgeTarget, type TermSentence } from "./forbidden";
-import { isRuleIssue, onlyInLines, readRuleFindings, ruleLabel, sameBrackets, UNLOCATED } from "./rules";
+import { isRuleIssue, quotesInLines, readRuleFindings, ruleLabel, sameBrackets, UNLOCATED } from "./rules";
 import {
   forbiddenJudgeSchema,
   ruleIssuesSchema,
@@ -985,11 +985,12 @@ async function judgeConsistency(
  * 誤字の校閲と設定との照合には決まり事を渡さない(渡すと、モデルが「村人A」を改名するなどし、確かめる前に当ててしまう)。
  * 代わりに、それらの修正を当て終えた本文を最後にここで点検するので、修正で決まり事が破られても指摘に残る。
  * 名前を付けるなどの修正は、1箇所だけ当てると前後や後の場面の呼び方と食い違うので、自動では当てない。
+ * 点検できなければ false を返す。
  */
-async function checkRules(ctx: Ctx, ci: number, si: number | undefined, ignored: Issue[]) {
+async function checkRules(ctx: Ctx, ci: number, si: number | undefined, ignored: Issue[]): Promise<boolean> {
   const rules = rulesOf(ctx.get());
   const body = scopeText(ctx.get(), ci, si);
-  if (!rules.length || !body.trim()) return;
+  if (!rules.length || !body.trim()) return true;
   const label = scopeLabel(ctx.get(), ci, si);
   ctx.stage(`${label}の決まり事を点検中`);
   let found: ReturnType<typeof readRuleFindings> = null;
@@ -1012,23 +1013,30 @@ async function checkRules(ctx: Ctx, ci: number, si: number | undefined, ignored:
     // 点検できなかったことを「違反なし」と取り違えないよう、要確認の指摘として残して続ける
     ctx.update((s) => void s.chapters[ci].issues.push({ quote: "", problem: "決まり事を点検できませんでした。もう一度校閲してください。", replacement: "", applied: false, ...at }));
     ctx.log(`${label}:決まり事を点検できませんでした。もう一度校閲してください`);
-    return;
+    return false;
   }
   const lines = ctx.get().lines ?? [];
   const cores = lines.map(lineCore);
   const hasPriority = lines.some((l) => hasLine(body, l)) || forbiddenOf(ctx.get(), ci).length > 0;
   const hasBracketRules = bracketRuleList(ctx.get()).length > 0;
   const issues: Issue[] = [];
+  // 参考に渡した、この場面より前の本文
+  const earlier = si === undefined ? "" : splitScenes(ctx.get().chapters[ci].body).slice(0, si).join("\n\n");
   let yielded = 0;
+  let elsewhere = 0;
   for (const f of found) {
     // 校閲し直しても、無視した指摘はまた出さない
     if (ignored.some((x) => x.quote === f.quote && x.problem.startsWith(ruleLabel(f.rule)))) continue;
     const located = body.includes(f.quote);
-    // 参考に渡した、前の場面の本文への指摘(その場面の校閲で点検する)
-    if (!located && ctx.get().chapters[ci].body.includes(f.quote)) continue;
+    // 前の場面の本文への指摘(その場面の校閲で点検する)。後の場面の本文は渡していないので、引用が一致しない指摘として扱う
+    if (!located && earlier.includes(f.quote)) {
+      elsewhere++;
+      continue;
+    }
     let replacement = f.replacement === f.quote ? "" : f.replacement;
     // 指定のセリフと禁止事項は決まり事より優先するので、それらのために守れない箇所は指摘しない
-    if ((hasPriority && f.conflict) || onlyInLines(body, f.quote, replacement, cores)) {
+    const inLines = quotesInLines(body, f.quote, replacement, cores);
+    if ((hasPriority && f.conflict) || (inLines.length > 0 && inLines.every(Boolean))) {
       yielded++;
       continue;
     }
@@ -1037,79 +1045,100 @@ async function checkRules(ctx: Ctx, ci: number, si: number | undefined, ignored:
     else if (replacement) {
       const next = body.replace(f.quote, () => replacement);
       let why = "";
-      if (!keepsLines(body, next, lines)) why = "指定のセリフを変えてしまう";
+      if (inLines[0] || !keepsLines(body, next, lines)) why = "指定のセリフを変えてしまう";
       else if (strayLatin(body, replacement)) why = "本文にない英字が混じっている";
       else if (hasBracketRules && !sameBrackets(f.quote, replacement)) why = "セリフの括弧を変えてしまう";
       else if (!(await rewriteKeepsForbidden(ctx, ci, body, next, false))) why = "禁止事項に当たる、または当たるか判定できなかった";
       if (why) note = `修正案が${why}ため、修正案を取り消しました`;
     }
     if (note) replacement = "";
-    issues.push({ quote: f.quote, problem: `${ruleLabel(f.rule)}${f.problem || "反しています"}${note ? `(${note})` : ""}`, replacement, applied: false, ...at });
+    issues.push({ quote: f.quote, problem: `${ruleLabel(f.rule)}${f.problem || "反しています"}${note ? `(${note})` : ""}`, replacement, applied: false, ...at, ...(located ? {} : { bodyKey: bodyKey(body) }) });
   }
+  if (elsewhere) ctx.log(`${label}:前の場面の本文への指摘 ${elsewhere} 件は、ここでは出しませんでした`);
   if (yielded) ctx.log(`${label}:指定のセリフ・禁止事項を優先するため、決まり事の指摘 ${yielded} 件を出しませんでした`);
-  if (!issues.length) return;
+  if (!issues.length) return true;
   ctx.update((s) => void s.chapters[ci].issues.push(...issues));
   ctx.log(`${label}:決まり事に反する箇所が${issues.length}件あります(修正案は自動では当てていません)`);
+  return true;
 }
 
 /** 括弧の点検の指摘か(括弧だけを付け替える修正案) */
 const isBracketIssue = (x: Issue) =>
-  /^[「『【]/.test(x.quote) && /^[「『【]/.test(x.replacement) && x.quote[0] !== x.replacement[0] && x.quote.slice(1, -1) === x.replacement.slice(1, -1);
+  /^(「[^]*」|『[^]*』|【[^]*】)$/.test(x.quote) && /^(「[^]*」|『[^]*』|【[^]*】)$/.test(x.replacement) && x.quote[0] !== x.replacement[0] && x.quote.slice(1, -1) === x.replacement.slice(1, -1);
 
 /**
  * 校閲し直しても残す、無視した指摘(括弧の点検と決まり事)。整合性チェックで指摘が入れ替わる前に取り出しておく。
  * 記録を残さないと、もう一度校閲したときに、無視したことが分からずまた「要確認」に出てしまう。
  */
-function ignoredIssues(ctx: Ctx, ci: number, si?: number): Issue[] {
-  const rules = rulesOf(ctx.get());
-  return ctx
-    .get()
-    .chapters[ci].issues.filter((x) => x.state === "ignored" && (si === undefined || x.scene === undefined || x.scene === si) && (isBracketIssue(x) || isRuleIssue(x.problem, rules)));
+const ignoredIssues = (s: Story, ci: number, si?: number): Issue[] => s.chapters[ci].issues.filter((x) => (si === undefined || x.scene === si) && keepsIgnored(s, x));
+
+const keepsIgnored = (s: Story, x: Issue) => x.state === "ignored" && (isBracketIssue(x) || isRuleIssue(x.problem, rulesOf(s)));
+
+/** 場面の記録がない以前の指摘のうち、無視したもので引用がこの場面にあるものを、この場面の指摘にする */
+function adoptIgnored(s: Story, ci: number, si: number) {
+  const body = scopeText(s, ci, si);
+  for (const x of s.chapters[ci].issues) if (x.scene === undefined && x.quote && body.includes(x.quote) && keepsIgnored(s, x)) x.scene = si;
 }
 
-/** 無視した指摘のうち、引用が今も本文にあるもの(と、もともと引用が本文と一致しなかったもの)を戻す */
+/** 無視した指摘のうち、引用が今も本文にあるもの(引用がもともと本文と一致しなかったものは、点検したときから本文が変わっていないもの)を戻す */
 function restoreIgnored(ctx: Ctx, ci: number, si: number | undefined, ignored: Issue[]) {
   const body = scopeText(ctx.get(), ci, si);
-  const keep = ignored.filter((x) => body.includes(x.quote) || (x.scene === si && x.problem.includes(UNLOCATED)));
-  if (keep.length) ctx.update((s) => void s.chapters[ci].issues.push(...keep.map((x) => ({ ...x, ...(si === undefined ? {} : { scene: si }) }))));
+  const keep = ignored.filter((x) => (x.bodyKey ? x.bodyKey === bodyKey(body) : body.includes(x.quote)));
+  if (keep.length) ctx.update((s) => void s.chapters[ci].issues.push(...keep));
 }
 
-async function stepProofread(ctx: Ctx, ci: number, si?: number) {
-  if (!scopeText(ctx.get(), ci, si).trim()) return;
+/** 校閲する。決まり事を点検できなければ、校閲済みにせずに false を返す(次に生成を始めたときに、そこだけ校閲し直すため) */
+async function stepProofread(ctx: Ctx, ci: number, si?: number): Promise<boolean> {
+  if (!scopeText(ctx.get(), ci, si).trim()) return true;
+  if (si !== undefined) ctx.update((s) => adoptIgnored(s, ci, si));
   const changed = await proofreadBody(ctx, ci, si);
   unifyNumbers(ctx, ci, si);
-  const ignored = ignoredIssues(ctx, ci, si);
+  const ignored = ignoredIssues(ctx.get(), ci, si);
   const fixedBrackets = await checkBrackets(ctx, ci, si);
   await checkConsistency(ctx, ci, si);
   restoreIgnored(ctx, ci, si, ignored);
   // 括弧の記録は、整合性チェックの指摘として残す。校閲し直しても、無視した修正案はまた出さない
   const fresh = fixedBrackets.filter((x) => !ignored.some((y) => y.quote === x.quote && y.replacement === x.replacement));
   if (fresh.length) ctx.update((s) => void s.chapters[ci].issues.push(...fresh));
-  await checkRules(ctx, ci, si, ignored);
+  const ok = await checkRules(ctx, ci, si, ignored);
   ctx.update((s) => {
     const ch = s.chapters[ci];
     if (si === undefined) {
-      ch.proofread = true;
+      ch.proofread = ok;
       delete ch.sceneProofread;
     } else {
       const done = sceneProofreadOf(ch);
-      done[si] = true;
+      done[si] = ok;
       ch.sceneProofread = done;
       ch.proofread = done.every(Boolean);
     }
   });
-  ctx.log(`${scopeLabel(ctx.get(), ci, si)}を校閲しました(修正:${changed}箇所)`);
+  ctx.log(`${scopeLabel(ctx.get(), ci, si)}を校閲しました(修正:${changed}箇所)${ok ? "" : "。決まり事は点検できていません"}`);
+  return ok;
 }
 
-/** 章を校閲する。短編集・連載の話は場面ごとに校閲する(pendingOnly: まだ校閲していない場面だけ) */
-async function proofreadChapter(ctx: Ctx, ci: number, pendingOnly: boolean) {
+/** 章を校閲する。短編集・連載の話は場面ごとに校閲する(pendingOnly: まだ校閲していない場面だけ)。点検できなかった所があれば false を返す */
+async function proofreadChapter(ctx: Ctx, ci: number, pendingOnly: boolean): Promise<boolean> {
   if (!sceneMode(ctx.get())) return stepProofread(ctx, ci);
-  // 章全体で校閲していたころの指摘は、場面ごとの指摘に置き換える(無視した括弧の指摘は、その場面の校閲で引き継ぐ)
-  if (!pendingOnly) ctx.update((s) => void (s.chapters[ci].issues = s.chapters[ci].issues.filter((x) => x.scene !== undefined || (x.state === "ignored" && isBracketIssue(x)))));
+  // 章全体で校閲していたころの指摘は、場面ごとの指摘に置き換える(無視した括弧と決まり事の指摘は、引用のある場面の校閲で引き継ぐ)
+  if (!pendingOnly) ctx.update((s) => void (s.chapters[ci].issues = s.chapters[ci].issues.filter((x) => x.scene !== undefined || keepsIgnored(s, x))));
   const n = splitScenes(ctx.get().chapters[ci].body).length;
+  let ok = true;
   for (let si = 0; si < n; si++) {
-    if (!pendingOnly || !sceneProofreadOf(ctx.get().chapters[ci])[si]) await stepProofread(ctx, ci, si);
+    if ((!pendingOnly || !sceneProofreadOf(ctx.get().chapters[ci])[si]) && !(await stepProofread(ctx, ci, si))) ok = false;
   }
+  // どの場面にも引用がなかった記録は、もう当てはまらない
+  if (!pendingOnly) ctx.update((s) => void (s.chapters[ci].issues = s.chapters[ci].issues.filter((x) => x.scene !== undefined)));
+  return ok;
+}
+
+/** 生成の途中(点検できなかった所が残っていたなど)の話が、手で校閲して最後までそろったら、完成にする */
+function finishIfProofread(ctx: Ctx) {
+  const s = ctx.get();
+  const whole = s.chapters.every(
+    (c) => c.beats.length > 0 && c.sceneDone >= c.beats.length && (c.proofread || (sceneMode(s) && sceneProofreadOf(c).slice(0, splitScenes(c.body).length).every(Boolean))),
+  );
+  if (s.status === "producing" && s.chapters.length && whole) ctx.update((d) => void (d.status = "done"));
 }
 
 /**
@@ -1572,6 +1601,7 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
     case "proofread": {
       if (task.index !== "all" && task.scene !== undefined) {
         await stepProofread(ctx, task.index, task.scene);
+        finishIfProofread(ctx);
         return;
       }
       const indices =
@@ -1579,6 +1609,7 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
           ? ctx.get().chapters.map((_, i) => i).filter((i) => ctx.get().chapters[i].body)
           : [task.index];
       for (const i of indices) await proofreadChapter(ctx, i, false);
+      finishIfProofread(ctx);
       return;
     }
     case "fixSuggest":
@@ -1600,8 +1631,14 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
       if (!ctx.get().bible.generated) await stepBible(ctx);
       if (!ctx.get().chapters.length) await stepOutline(ctx);
       for (let i = 0; i < ctx.get().chapters.length; i++) await stepChapter(ctx, i);
+      let unchecked = false;
       for (let i = 0; i < ctx.get().chapters.length; i++) {
-        if (!ctx.get().chapters[i].proofread) await proofreadChapter(ctx, i, true);
+        if (!ctx.get().chapters[i].proofread && !(await proofreadChapter(ctx, i, true))) unchecked = true;
+      }
+      if (unchecked) {
+        // 完成にしない(完成にすると、続きから生成を始めても、点検できなかった場面が校閲し直されない)
+        ctx.log("決まり事を点検できなかった所があるため、まだ完成にしていません。もう一度生成を始めると、そこだけ校閲し直します");
+        return;
       }
       ctx.update((s) => {
         s.status = "done";

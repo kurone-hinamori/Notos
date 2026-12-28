@@ -14,10 +14,12 @@ function replaceInScope(c: Chapter, it: Issue, from: string, to: string) {
   c.body = it.scene === undefined ? next : replaceScene(c.body, it.scene, next);
 }
 
-/** 修正案を当てる(引用が何度も出てくるときは最初の箇所) */
+/** 修正案を当てる(引用が何度も出てくるときは最初の箇所)。修正案がなければ何もしない */
 export function applyIssue(c: Chapter, i: number) {
   const it = c.issues[i];
-  if (!it || !countInScope(c.body, it, it.quote)) return;
+  if (!it || !it.replacement.trim() || !countInScope(c.body, it, it.quote)) return;
+  // 空行は場面の区切りなので、場面の中に入れない(入れると場面が分かれ、後の場面の番号がずれる)
+  if (it.scene !== undefined) it.replacement = it.replacement.trim().replace(/\n[ \t　]*\n+/g, "\n");
   replaceInScope(c, it, it.quote, it.replacement);
   it.applied = true;
 }
