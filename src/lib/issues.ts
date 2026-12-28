@@ -72,17 +72,21 @@ export const isWhole = (s: Story) =>
 /** 残りが決まり事の点検のやり直しだけか(要約がなければ、要約と設定資料への反映もやり直す) */
 export const onlyUnchecked = (s: Story) => s.bible.generated && isWhole(s) && s.chapters.every((c) => c.digest) && hasUnchecked(s);
 
-/** 校閲や指摘の扱いが変わった後の、話の状態。点検できていない所が残っていれば執筆中、残らず最後までそろっていれば完成にする */
-export function settleStatus(s: Story) {
+/**
+ * 校閲や指摘の扱いが変わった後の、話の状態。点検できていない所が残っていれば執筆中、残らず最後までそろっていれば完成にする。
+ * was は、変わる前に点検できていない所があったか。なかった話(決まり事を使わない話など)は、ここでは完成にしない
+ */
+export function settleStatus(s: Story, was: boolean) {
   if (s.status === "done" && hasUnchecked(s)) s.status = "producing";
-  else if (s.status === "producing" && isWhole(s) && !hasUnchecked(s)) s.status = "done";
+  else if (was && s.status === "producing" && isWhole(s) && !hasUnchecked(s)) s.status = "done";
 }
 
 /** 指摘を「無視する」「対応済みにする」、または要確認に戻す。点検できなかった記録では、点検せずに進めるかどうかの選択になる */
 export function setIssueState(s: Story, ci: number, i: number, state: Issue["state"]) {
   const it = s.chapters[ci]?.issues[i];
   if (!it) return;
+  const was = hasUnchecked(s);
   if (state) it.state = state;
   else delete it.state;
-  if (it.unchecked) settleStatus(s);
+  if (it.unchecked) settleStatus(s, was);
 }

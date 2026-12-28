@@ -1143,8 +1143,8 @@ async function proofreadChapter(ctx: Ctx, ci: number, pendingOnly: boolean) {
   for (let si = 0; si < n; si++) {
     if (!pendingOnly || !sceneProofreadOf(ctx.get().chapters[ci])[si]) await stepProofread(ctx, ci, si);
   }
-  // どの場面にも引用がなかった記録は、もう当てはまらない
-  if (!pendingOnly) ctx.update((s) => void (s.chapters[ci].issues = s.chapters[ci].issues.filter((x) => x.scene !== undefined)));
+  // どの場面にも引用がなかった記録と、もうない場面の点検できなかった記録は、もう当てはまらない
+  if (!pendingOnly) ctx.update((s) => void (s.chapters[ci].issues = s.chapters[ci].issues.filter((x) => x.scene !== undefined && !(x.unchecked && x.scene >= n))));
 }
 
 /** 校閲は済んだのに決まり事を点検できなかった所の、点検だけをやり直す(校閲の自動修正を二度かけないため。校閲前の場面は校閲で点検する) */
@@ -1556,6 +1556,7 @@ export function swapScene(s: Story, ci: number, si: number) {
   const ch = s.chapters[ci];
   const prev = ch?.previousScenes?.[si];
   if (!prev?.text) return;
+  const was = hasUnchecked(s);
   const now = { text: splitScenes(ch.body)[si] ?? "", digest: ch.digest, issues: structuredClone(ch.issues.filter((x) => x.scene === si)) };
   const done = sceneProofreadOf(ch);
   done[si] = false;
@@ -1566,7 +1567,7 @@ export function swapScene(s: Story, ci: number, si: number) {
   ch.issues = [...ch.issues.filter((x) => x.scene !== si), ...structuredClone(prev.issues)];
   ch.previousScenes![si] = now;
   // 決まり事を点検できなかった記録が戻れば、完成のままにしない
-  settleStatus(s);
+  settleStatus(s, was);
 }
 
 function resetChapter(ch: Chapter) {
@@ -1630,9 +1631,11 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
       return;
     }
     case "proofread": {
+      // 決まり事のある話は、残りを手で校閲し終えたら完成にする
+      const was = hasUnchecked(ctx.get()) || rulesOf(ctx.get()).length > 0;
       if (task.index !== "all" && task.scene !== undefined) {
         await stepProofread(ctx, task.index, task.scene);
-        ctx.update(settleStatus);
+        ctx.update((s) => settleStatus(s, was));
         return;
       }
       const indices =
@@ -1640,7 +1643,7 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
           ? ctx.get().chapters.map((_, i) => i).filter((i) => ctx.get().chapters[i].body)
           : [task.index];
       for (const i of indices) await proofreadChapter(ctx, i, false);
-      ctx.update(settleStatus);
+      ctx.update((s) => settleStatus(s, was));
       return;
     }
     case "fixSuggest":
@@ -1666,6 +1669,7 @@ export async function runTask(ctx: Ctx, task: Task): Promise<void> {
         await recheckRules(ctx, i);
         if (!ctx.get().chapters[i].proofread) await proofreadChapter(ctx, i, true);
       }
+      // 場面数が構成より少ない話も、書き足す処理はないので、ここでは完成にする(isWhole で止めると、何度生成しても終わらない)
       if (hasUnchecked(ctx.get())) {
         // 完成にしない(完成にすると、まとめて生成するときに、点検のやり直しの対象から外れる)
         ctx.log("決まり事を点検できなかった所があるため、まだ完成にしていません。もう一度生成を始めると、決まり事の点検だけをやり直します。点検せずに進める場合は、その指摘の「無視する」か「対応済みにする」を選んでください");

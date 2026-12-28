@@ -158,6 +158,7 @@ export function resetEpisode(e: Story, concept: boolean) {
   e.chapters = [];
   e.status = "concept";
   delete e.shared;
+  delete e.historyKey;
   if (concept) {
     // 決めていたタイトルは、おまかせ生成でそのまま使えるよう仕込みに残す
     Object.assign(e, { title: "", tagline: "", genre: "", synopsis: "", characters: [] });

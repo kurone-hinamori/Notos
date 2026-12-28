@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import type { Anthology, Correction, Settings, Story } from "../src/types.ts";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
 import { parseRules, quotesInLines, readRuleFindings, rulesBlock, rulesForFix, sameBrackets } from "../src/lib/rules.ts";
-import { conceptRequestFor, duplicateAnthology, hasOpenIssues, sharedContextFor } from "../src/lib/anthology.ts";
+import { conceptRequestFor, duplicateAnthology, hasOpenIssues, resetEpisode, sharedContextFor } from "../src/lib/anthology.ts";
 import { applyIssue, countInScope, appliedText, hasFix, isWhole, onlyUnchecked, revertIssue, sceneOfIssue, setIssueState } from "../src/lib/issues.ts";
 import { splitScenes, withoutBlankLines } from "../src/lib/text.ts";
 import { applyEdits } from "../src/lib/correction.ts";
@@ -356,6 +356,30 @@ test("1つ前と入れ替えて点検できなかった記録が戻れば、完�
   assert.equal(f.status, "done");
 });
 
+test("点検できなかった記録のない話は、控えと入れ替えても手で校閲しても、状態を変えない", async () => {
+  const f = episode();
+  f.status = "producing";
+  const { body, sceneDone, digest } = f.chapters[0];
+  f.chapters[0].previous = { body, sceneDone, digest, proofread: true, issues: [] };
+  swapChapter(f, 0);
+  assert.deepEqual([isWhole(f), f.status], [true, "producing"]);
+  assert.equal((await run(f, { kind: "proofread", index: 0 })).status, "producing");
+});
+
+test("もうない場面の点検できなかった記録は、全場面を校閲し直すと消える", async () => {
+  const e = episode(RULE);
+  e.chapters[0].issues = [mark(5)];
+  assert.equal((await run(e, { kind: "proofread", index: 0 })).chapters[0].issues.length, 0);
+});
+
+test("話を作り直す・複製すると、経緯の目印も消える", () => {
+  const a = series(RULE);
+  a.episodes[0].historyKey = "x";
+  assert.equal(duplicateAnthology(a, true).episodes[0].historyKey, undefined);
+  resetEpisode(a.episodes[0], false);
+  assert.ok(!("historyKey" in a.episodes[0]));
+});
+
 test("空行を除くとき、改行の種類が混じっていても CR を残さず、つなぎ目にも空行を作らない", () => {
   assert.equal(withoutBlankLines("A\r\n\r\nB\n \r\n\nC"), "A\nB\nC");
   const r = applyEdits("一。\n二。\n三。", [{ quote: "二。", replacement: "\n弐。\n", scene: 0 }], []);
@@ -415,6 +439,7 @@ test("指定のセリフの中かどうかは、引用の出てくる所すべ�
   // 文になっているセリフは、長いセリフの中で前後が切れていれば、指定のセリフとみなす
   assert.deepEqual(at("「ねえ、『鍵』は？ 村人Aを呼べ！」", "村人A", "村人Aを呼べ"), [true]);
   assert.deepEqual(at("「早く村人Aを呼べと言った」\n門の前に、村人Aを呼べ、とある。", "村人A", "村人Aを呼べ"), [false, false]);
+  assert.deepEqual(at("「ねえ、それをよこせ！」", "それ", "それをよこせ"), [true]);
   assert.deepEqual(at("「昨日、町はずれの男、来たよ」", "町はずれの男", "町はずれの男"), [false]);
   // 内部の句読点と空白の違いも許す。行や括弧をまたぐものは別の言葉
   assert.deepEqual(at("「村人A……待ってくれ！」", "村人A", "村人A、待ってくれ"), [true]);

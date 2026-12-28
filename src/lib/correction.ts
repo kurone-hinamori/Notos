@@ -2,7 +2,7 @@
 // モデルを呼ぶ処理は pipeline.ts にあり、ここでは話の内容の書き換えだけを行う。
 import type { Anthology, Bible, Correction, EpisodeSnapshot, FixDraft, FixEdit, FixMode, ImpactReport, NoteFix, Story } from "../types";
 import { hasLine, newId, sameName, splitScenes, withoutBlankLines } from "./text";
-import { settleStatus } from "./issues";
+import { hasUnchecked, settleStatus } from "./issues";
 
 // ---------------------------------------------------------------- 共通の設定の経緯
 
@@ -170,6 +170,7 @@ export function adoptDraft(s: Story, id: string): boolean {
   const d = c?.draft;
   const ch = s.chapters[0];
   if (!c || !d || !ch || c.state !== "open") return false;
+  const was = hasUnchecked(s);
   c.before = snapshotOf(s);
   applyDraft(s, d);
   c.state = "applied";
@@ -177,7 +178,7 @@ export function adoptDraft(s: Story, id: string): boolean {
   c.change = d.change;
   c.mode = d.mode;
   delete c.draft;
-  settleStatus(s);
+  settleStatus(s, was);
   return true;
 }
 
@@ -218,6 +219,7 @@ function applyDraft(s: Story, d: FixDraft) {
 export function revertCorrection(s: Story, id: string): boolean {
   const c = findCorrection(s, id);
   if (!c || c.state !== "applied" || !c.before || !s.chapters[0]) return false;
+  const was = hasUnchecked(s);
   const b = structuredClone(c.before);
   s.synopsis = b.synopsis;
   s.bible = b.bible;
@@ -227,7 +229,7 @@ export function revertCorrection(s: Story, id: string): boolean {
   for (const x of s.corrections ?? []) {
     if (x.state === "applied" && (x === c || (x.appliedAt ?? "") > (c.appliedAt ?? ""))) x.state = "reverted";
   }
-  settleStatus(s);
+  settleStatus(s, was);
   return true;
 }
 

@@ -6,7 +6,7 @@ import { historyKeyOf, pullConcept, runTask, summarizeCastChanges, type Ctx, typ
 import type { ConceptRequest } from "./lib/prompts";
 import { runAssist, type AssistRun, type AssistTask } from "./lib/assist";
 import { comfyIsLocal } from "./lib/comfy";
-import { historyOf, settleImpacts } from "./lib/correction";
+import { settleImpacts } from "./lib/correction";
 import { onlyUnchecked } from "./lib/issues";
 import { applyConcept, conceptRequestFor, hasOpenIssues, historyTargets, isSeries, recordHistory, sharedContextFor } from "./lib/anthology";
 
@@ -209,7 +209,7 @@ export function useStoryManager(settings: Settings) {
         if (!names.length || !written) return;
         // 決まり事の点検をやり直しただけで、記録済みの経緯のもとの内容から変わっていなければ、まとめ直さない
         const key = historyKeyOf(e, names);
-        if (recheck && e.historyKey === key && historyOf(a, e.id).length > 0) return;
+        if (recheck && e.historyKey === key) return;
         ctx.stage("共通の設定の経緯を更新中");
         const changes = await summarizeCastChanges(ctx, names);
         mutate((d) => {
