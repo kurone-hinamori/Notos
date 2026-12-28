@@ -79,6 +79,8 @@ export interface Issue {
   scene?: number;
   /** 引用が本文と一致しない指摘:点検したときの本文の目印(本文が変わったら、無視の記録を引き継がない) */
   bodyKey?: string;
+  /** 決まり事を点検できなかった記録。要確認のままなら点検が済んでいないので完成にせず、次の生成で点検だけをやり直す */
+  unchecked?: true;
 }
 
 export interface Chapter {

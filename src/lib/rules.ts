@@ -55,35 +55,24 @@ export const isRuleIssue = (problem: string, rules: string[]) => rules.some((r) 
 
 const OPEN = "「『【";
 const CLOSE = "」』】";
-const PAUSE = /[\s　、。,.，．!?！？…‥・―—〜～]/;
+const PAUSE = /[ \t　、。,.，．!?！？…‥・―—〜～]/;
 
-/** 本文の start〜end が、同じ行の括弧の中(セリフ)にあるか */
-function inDialogue(body: string, start: number, end: number): boolean {
-  const reach = (from: number, step: 1 | -1, outer: string, inner: string) => {
-    let depth = 0;
-    for (let k = from; k >= 0 && k < body.length && body[k] !== "\n"; k += step) {
-      if (inner.includes(body[k])) depth++;
-      else if (outer.includes(body[k]) && depth-- === 0) return true;
-    }
-    return false;
-  };
-  return reach(start - 1, -1, OPEN, CLOSE) && reach(end, 1, CLOSE, OPEN);
-}
-
-/** 本文の中で、指定のセリフ(cores は括弧の中の言葉)が話されている範囲。囲んでいる括弧も含める */
+/**
+ * 本文の中で、指定のセリフ(cores は括弧の中の言葉)が話されている範囲。囲んでいる括弧も含める。
+ * 地の文や、別のセリフの一部(「昨日、村人A、来たよ」の「村人A」)と取り違えないよう、同じ種類の括弧の中身が指定のセリフだけのものをみる
+ * (前後の句読点と空白の違いは許す。2字以下のセリフは、括弧にじかに囲まれたものだけ)。
+ */
 function lineSpans(body: string, cores: string[]): [number, number][] {
   const out: [number, number][] = [];
   for (const core of cores.filter(Boolean)) {
+    const loose = [...core].length > 2;
     for (let i = body.indexOf(core); i >= 0; i = body.indexOf(core, i + 1)) {
-      const end = i + core.length;
-      const before = body[i - 1] ?? "\n";
-      const after = body[end] ?? "\n";
-      const open = OPEN.includes(before);
-      const close = CLOSE.includes(after);
-      // 地の文や、別のセリフの一部(「昨日、村人Aが来た」の「村人A」)と取り違えないよう、括弧の中にあって、前後で言葉が切れているものだけをみる。
-      // 2字以下のセリフは、括弧で囲まれたものだけ
-      const alone = [...core].length <= 2 ? open && close : (open || PAUSE.test(before)) && (close || PAUSE.test(after)) && inDialogue(body, i, end);
-      if (alone) out.push([i - (open ? 1 : 0), end + (close ? 1 : 0)]);
+      let open = i - 1;
+      let close = i + core.length;
+      while (loose && open >= 0 && PAUSE.test(body[open])) open--;
+      while (loose && close < body.length && PAUSE.test(body[close])) close++;
+      const kind = open < 0 ? -1 : OPEN.indexOf(body[open]);
+      if (kind >= 0 && body[close] === CLOSE[kind]) out.push([open, close + 1]);
     }
   }
   return out;

@@ -1,7 +1,7 @@
-// 校閲の指摘の修正案を、本文に当てる・元に戻す処理。
+// 校閲の指摘の修正案を本文に当てる・元に戻す処理と、指摘の扱い(無視・対応済み)に合わせて話の状態を決める処理。
 // 場面の指摘(scene あり)は、その場面の中だけで探して置き換える(同じ文が別の場面にもあるとき、そちらを書き換えないため)。
-import type { Chapter, Issue } from "../types";
-import { replaceScene, splitScenes } from "./text";
+import type { Chapter, Issue, Story } from "../types";
+import { replaceScene, splitScenes, withoutBlankLines } from "./text";
 
 /** 指摘の対象の本文(場面の指摘ならその場面、章全体の指摘なら章) */
 const scopeOf = (body: string, it: Pick<Issue, "scene">) => (it.scene === undefined ? body : (splitScenes(body)[it.scene] ?? ""));
@@ -14,13 +14,20 @@ function replaceInScope(c: Chapter, it: Issue, from: string, to: string) {
   c.body = it.scene === undefined ? next : replaceScene(c.body, it.scene, next);
 }
 
+/** 実際に本文に当てる修正案。空行は場面の区切りなので、場面の指摘では取り除く(入れると場面が分かれ、後の場面の番号がずれる) */
+export const fixText = (it: Issue) => (it.scene === undefined ? it.replacement : withoutBlankLines(it.replacement.trim()));
+
+/** 当てると本文が変わる修正案があるか(空白だけのもの、引用と同じものは修正案とみなさない) */
+export const hasFix = (it: Issue) => !!it.replacement.trim() && fixText(it) !== it.quote;
+
+/** 当てた修正案の、本文での文字列(校閲で自動で当てたものは、モデルの答えのまま入っていることがある) */
+export const appliedText = (body: string, it: Issue) => (countInScope(body, it, fixText(it)) ? fixText(it) : it.replacement);
+
 /** 修正案を当てる(引用が何度も出てくるときは最初の箇所)。修正案がなければ何もしない */
 export function applyIssue(c: Chapter, i: number) {
   const it = c.issues[i];
-  if (!it || !it.replacement.trim() || !countInScope(c.body, it, it.quote)) return;
-  // 空行は場面の区切りなので、場面の中に入れない(入れると場面が分かれ、後の場面の番号がずれる)
-  if (it.scene !== undefined) it.replacement = it.replacement.trim().replace(/\n[ \t　]*\n+/g, "\n");
-  replaceInScope(c, it, it.quote, it.replacement);
+  if (!it || !hasFix(it) || !countInScope(c.body, it, it.quote)) return;
+  replaceInScope(c, it, it.quote, fixText(it));
   it.applied = true;
 }
 
@@ -28,6 +35,45 @@ export function applyIssue(c: Chapter, i: number) {
 export function revertIssue(c: Chapter, i: number) {
   const it = c.issues[i];
   if (!it) return;
-  if (countInScope(c.body, it, it.replacement) === 1) replaceInScope(c, it, it.replacement, it.quote);
+  const text = appliedText(c.body, it);
+  if (countInScope(c.body, it, text) === 1) replaceInScope(c, it, text, it.quote);
   it.applied = false;
+}
+
+/** 場面ごとの校閲済みかどうか(場面ごとに校閲する前のデータは、章の校閲済みに従う) */
+export function sceneProofreadOf(ch: Chapter): boolean[] {
+  const n = Math.max(ch.beats.length, splitScenes(ch.body).length);
+  return Array.from({ length: n }, (_, i) => ch.sceneProofread?.[i] ?? ch.proofread);
+}
+
+/** 決まり事を点検できなかった記録で、まだ「無視する」「対応済みにする」を選んでいないもの */
+export const isUnchecked = (it: Issue) => !!it.unchecked && !it.state;
+
+export const hasUnchecked = (s: Story) => s.chapters.some((c) => c.issues.some(isUnchecked));
+
+/** 全部の章・場面を書き終えて校閲も済んでいるか(決まり事を点検できたかは問わない) */
+export const isWhole = (s: Story) =>
+  s.chapters.length > 0 &&
+  s.chapters.every((c) => {
+    const n = splitScenes(c.body).length;
+    const proofread = c.proofread || (s.form === "short" && sceneProofreadOf(c).slice(0, n).every(Boolean));
+    return n > 0 && c.beats.length > 0 && c.sceneDone >= c.beats.length && proofread;
+  });
+
+/** 残りが決まり事の点検のやり直しだけか(本文は変わらないので、経緯をまとめ直さなくてよい) */
+export const onlyUnchecked = (s: Story) => s.bible.generated && isWhole(s) && hasUnchecked(s);
+
+/** 校閲や指摘の扱いが変わった後の、話の状態。点検できていない所が残っていれば執筆中、残らず最後までそろっていれば完成にする */
+export function settleStatus(s: Story) {
+  if (s.status === "done" && hasUnchecked(s)) s.status = "producing";
+  else if (s.status === "producing" && isWhole(s) && !hasUnchecked(s)) s.status = "done";
+}
+
+/** 指摘を「無視する」「対応済みにする」、または要確認に戻す。点検できなかった記録では、点検せずに進めるかどうかの選択になる */
+export function setIssueState(s: Story, ci: number, i: number, state: Issue["state"]) {
+  const it = s.chapters[ci]?.issues[i];
+  if (!it) return;
+  if (state) it.state = state;
+  else delete it.state;
+  if (it.unchecked) settleStatus(s);
 }

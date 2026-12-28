@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { Issue, Story } from "../../types";
 import type { Task } from "../../lib/pipeline";
-import { sceneProofreadOf, swapScene } from "../../lib/pipeline";
+import { sceneProofreadOf } from "../../lib/issues";
+import { swapScene } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
-import { countChars, splitScenes } from "../../lib/text";
+import { countChars, splitScenes, withoutBlankLines } from "../../lib/text";
 import { keepPlace, readPlace } from "../../lib/place";
 import { isWeb } from "../../lib/platform";
 import { IssueList, isOpenIssue, selectInTextarea } from "./IssueList";
@@ -115,7 +116,7 @@ export function SceneBodyTab(props: {
 
   const edit = (value: string) => {
     // 場面の中には空行を入れない(空行は場面の区切りなので、入れると場面が分かれてしまう)
-    const v = value.replace(/\n[ \t　]*\n/g, "\n");
+    const v = withoutBlankLines(value);
     setDraft(v);
     if (!v.trim()) return;
     mutate((s) => {

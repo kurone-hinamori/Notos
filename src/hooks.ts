@@ -6,7 +6,8 @@ import { pullConcept, runTask, summarizeCastChanges, type Ctx, type Task } from 
 import type { ConceptRequest } from "./lib/prompts";
 import { runAssist, type AssistRun, type AssistTask } from "./lib/assist";
 import { comfyIsLocal } from "./lib/comfy";
-import { settleImpacts } from "./lib/correction";
+import { historyOf, settleImpacts } from "./lib/correction";
+import { onlyUnchecked } from "./lib/issues";
 import { applyConcept, conceptRequestFor, hasOpenIssues, historyTargets, isSeries, recordHistory, sharedContextFor } from "./lib/anthology";
 
 export interface RunState {
@@ -261,12 +262,14 @@ export function useStoryManager(settings: Settings) {
               if (genre) s.genre = genre;
             });
           }
+          // 決まり事の点検をやり直すだけなら本文は変わらないので、記録済みの経緯をまとめ直さない
+          const recheck = job.task.kind === "all" && !job.historyOnly && onlyUnchecked(target.get()) && isAnthology(ref.current) && historyOf(ref.current, target.get().id).length > 0;
           if (!job.historyOnly) await runTask(ctx, job.task);
           // 構成・本文を丸ごと作り直したら、その話の修正をもとにした後の話の確認の結果は当てはまらなくなる
           if (job.episode !== undefined && (job.task.kind === "outline" || job.task.kind === "chapter") && isAnthology(ref.current)) {
             mutate((d) => void settleImpacts(d as Anthology));
           }
-          if (job.episode !== undefined) await afterEpisode(ctx, job);
+          if (job.episode !== undefined && !recheck) await afterEpisode(ctx, job);
 
           const a = ref.current;
           // 止めるのは、まとめて生成するときだけ(修正の採用の後に続ける、以降の話の確認などは止めない)

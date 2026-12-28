@@ -1,6 +1,6 @@
 import type { Issue } from "../../types";
 import type { Mutate } from "../StoryDetail";
-import { applyIssue, countInScope, revertIssue } from "../../lib/issues";
+import { appliedText, applyIssue, countInScope, fixText, hasFix, revertIssue, setIssueState } from "../../lib/issues";
 
 export const isOpenIssue = (it: Issue) => !it.applied && !it.state;
 
@@ -20,11 +20,7 @@ export function IssueList(props: {
   const open = items.filter(({ it }) => isOpenIssue(it));
 
   const setState = (i: number, state: Issue["state"]) =>
-    mutate((s) => {
-      const it = s.chapters[ci].issues[i];
-      if (state) it.state = state;
-      else delete it.state;
-    });
+    mutate((s) => setIssueState(s, ci, i, state));
 
   if (!items.length) return null;
   return (
@@ -43,17 +39,17 @@ export function IssueList(props: {
         {items.map(({ it, i }) => {
           const closed = it.state !== undefined;
           const label = it.state === "done" ? "対応済み" : it.state === "ignored" ? "無視" : it.applied ? "修正済み" : "要確認";
-          const count = it.replacement && !it.applied ? countInScope(body, it, it.quote) : 0;
+          const count = hasFix(it) && !it.applied ? countInScope(body, it, it.quote) : 0;
           return (
             <li key={i} className={closed ? "closed" : it.applied ? "applied" : ""}>
               <span className="badge">{label}</span>
               <div className="grow">
                 <div>{it.problem}</div>
                 {it.quote && <div className="quote">「{it.quote}」</div>}
-                {it.replacement && <div className="muted small-text">{it.applied ? "→ " : "修正案:"}{it.replacement}</div>}
+                {(it.applied || hasFix(it)) && <div className="muted small-text">{it.applied ? "→ " : "修正案:"}{fixText(it)}</div>}
                 <div className="row wrap issue-actions">
                   {it.quote && (
-                    <button className="small" onClick={() => props.locate(it.applied ? it.replacement : it.quote)}>
+                    <button className="small" onClick={() => props.locate(it.applied ? appliedText(body, it) : it.quote)}>
                       本文で表示
                     </button>
                   )}
@@ -66,7 +62,7 @@ export function IssueList(props: {
                       元に戻す
                     </button>
                   )}
-                  {!it.applied && !closed && it.replacement && (
+                  {!it.applied && !closed && hasFix(it) && (
                     <button
                       className="small"
                       disabled={running || count === 0}

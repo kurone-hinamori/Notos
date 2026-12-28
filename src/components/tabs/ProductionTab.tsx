@@ -1,7 +1,7 @@
 import type { Story } from "../../types";
 import type { RunState } from "../../hooks";
 import type { Task } from "../../lib/pipeline";
-import { sceneProofreadOf } from "../../lib/pipeline";
+import { sceneProofreadOf } from "../../lib/issues";
 import type { Mutate } from "../StoryDetail";
 import { storyChars } from "../../lib/text";
 import { Section } from "../ui";

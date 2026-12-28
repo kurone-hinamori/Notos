@@ -75,6 +75,9 @@ export function splitScenes(body: string): string[] {
     .filter(Boolean);
 }
 
+/** 空行(空白だけの行も含む)を取り除く。場面の区切りと同じ数え方をするので、結果が splitScenes で分かれることはない */
+export const withoutBlankLines = (text: string) => text.replace(/\n\s*\n/g, "\n");
+
 /** 本文の si 番目の場面を置き換える(場面がまだなければ末尾に足す) */
 export function replaceScene(body: string, si: number, text: string): string {
   const scenes = splitScenes(body);
