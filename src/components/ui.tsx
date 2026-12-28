@@ -4,6 +4,7 @@ import { SPEECH_BRACKETS } from "../types";
 import { countChars, hasLine, lineBracketOk, linePos, parseLines } from "../lib/text";
 import { swapStory } from "../lib/previous";
 import { parseForbidden } from "../lib/prompts";
+import { parseRules } from "../lib/rules";
 
 /** 使われているセリフが、入力された順番(上から順)に本文に出てくるかを調べる */
 function outOfOrder(chapters: Story["chapters"], lines: string[]): boolean {
@@ -86,7 +87,7 @@ export function Field(props: {
 }
 
 const FORBIDDEN_NOTE = {
-  この話: "ガチャのあらすじ、設定資料と場面構成の作成、この話の本文の執筆(再生成を含む)で、厳守の決まりとして渡します。ほかの話には効きません。",
+  この話: "ガチャのあらすじ、設定資料と場面構成の作成、この話の本文の執筆(再生成を含む)で、厳守の決まりとして渡します。ほかの話には効きません(全話に共通する決まりは「連載の情報」タブの「物語全体での決まり事」に書けます)。",
   この物語: "設定資料と章構成の作成、すべての章の本文の執筆(再生成を含む)で、厳守の決まりとして渡します。",
   この章: "この章の本文を書くとき(再生成を含む)だけ、厳守の決まりとして渡します。ほかの章には効きません。",
 } as const;
@@ -112,6 +113,27 @@ export function ForbiddenField(props: { scope: keyof typeof FORBIDDEN_NOTE; valu
         {items.length ? `${items.length}件:${items.join(" / ")}。` : ""}
         {FORBIDDEN_NOTE[scope]}
         禁止するのは行為です。「唐辛子の使用」なら唐辛子を使うことだけを禁じ、在庫を確かめるなど使わない形で触れる文はそのまま残します。校閲でも、禁じた行為が書かれていないかを点検し、禁じた行為を書き込む修正はしません。
+      </small>
+    </label>
+  );
+}
+
+/** 物語全体での決まり事(全話に共通する「〜すること」「〜しないこと」)の入力欄。1行に1つ */
+export function StoryRulesField(props: { value: string | undefined; onChange: (v: string | undefined) => void }) {
+  const items = parseRules(props.value);
+  return (
+    <label className="field">
+      <span>全話で守る決まり事(1行に1つ。「〜すること」「〜しないこと」のどちらも書けます)</span>
+      <textarea
+        rows={4}
+        value={props.value ?? ""}
+        placeholder={"例:村人Aや村人Bではなく、モブにも名前を付けること\n例:魔法の名前はカタカナで書くこと\n例:現代の商品名を出さないこと"}
+        onChange={(e) => props.onChange(e.target.value.trim() ? e.target.value : undefined)}
+      />
+      <small className="muted">
+        {items.length ? `${items.length}件の決まり事があります。` : ""}
+        ガチャ・おまかせのあらすじ、設定資料、場面構成、本文の執筆と書き直しで、厳守の決まりとして渡します。校閲では反している箇所を「要確認」の指摘に挙げ、修正案は自動では当てません。
+        書き終えた話には、校閲し直すか書き直すまで反映されません。1つの話だけで書かないことは、その話の「禁止事項」に書いてください(食い違うときは禁止事項を優先します)。
       </small>
     </label>
   );

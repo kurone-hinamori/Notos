@@ -1,6 +1,7 @@
 import type { Anthology, CharacterSheet, Concept, Entry, EntryKind, SharedCharacter, SharedContext, SharedEntry, Story } from "../types";
 import { emptyBible } from "../types";
 import { parseForbidden, type ConceptRequest } from "./prompts";
+import { parseRules } from "./rules";
 import { buildRubyRules, indentParagraphs, withRubies, type AutoRuby } from "./notation";
 import { newId, sameName, splitScenes, tail as tailOf } from "./text";
 import { keepStory } from "./previous";
@@ -119,7 +120,8 @@ export function sharedContextFor(a: Anthology, index: number): SharedContext {
       }
     : undefined;
   const speechRules = (a.speechRules ?? []).filter((r) => r.who.trim()).map((r) => ({ who: r.who.trim(), bracket: r.bracket }));
-  return { characters, entries, world: a.world ?? "", avoidNames: usedNames(a, index), previous, serial, speechRules };
+  const rules = parseRules(a.rules);
+  return { characters, entries, world: a.world ?? "", avoidNames: usedNames(a, index), previous, serial, speechRules, ...(rules.length ? { rules } : {}) };
 }
 
 /** index 番目の話のあらすじをガチャ・おまかせで考えるときの条件 */

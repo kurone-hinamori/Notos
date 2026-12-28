@@ -66,6 +66,8 @@ export function createAnthology(opts: {
   charsPerScene: number;
   mode: AnthologyMode;
   world: string;
+  /** 物語全体での決まり事(1行に1つ) */
+  rules?: string;
   cast: SharedCharacter[];
   shared: Partial<Record<EntryKind, SharedEntry[]>>;
   genre: string;
@@ -85,6 +87,7 @@ export function createAnthology(opts: {
     ...base,
     mode: opts.mode,
     world: opts.world,
+    ...(opts.rules?.trim() ? { rules: opts.rules } : {}),
     cast: opts.cast,
     shared: opts.shared,
     autoConcept: true,

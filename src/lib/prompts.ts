@@ -2,6 +2,7 @@ import type { ChatMessage } from "./ollama";
 import type { Bible, BookPlan, CharacterSheet, Correction, FixMode, SharedContext, SharedEntryContext, Story } from "../types";
 import { bibleToText, dialogueLines, splitScenes, tail } from "./text";
 import { explainForbidden, parseForbidden } from "./forbidden";
+import { numberedRules, rulesBlock, rulesForFix } from "./rules";
 
 const EDITOR = "あなたは「小説家になろう」「カクヨム」で人気作を数多く手がけてきた、ライトノベル作家兼編集者です。";
 
@@ -60,6 +61,9 @@ export { parseForbidden } from "./forbidden";
 export function forbiddenOf(story: Story, ci: number): string[] {
   return parseForbidden([story.forbidden, story.chapters[ci]?.forbidden].filter(Boolean).join("\n"));
 }
+
+/** 物語全体での決まり事(連載・短編集で決めたもの) */
+export const rulesOf = (story: Pick<Story, "shared">): string[] => story.shared?.rules ?? [];
 
 /** 禁止事項の対象の呼び方(短編集・連載の話は「この話」、長編は「この章」) */
 const forbiddenScope = (story: Story) => (isShort(story) ? "この話" : "この章");
@@ -260,7 +264,7 @@ ${explainForbidden(req.forbidden)}
 - 上の禁じた行為・出来事は、あらすじ・キャッチコピー・人物の説明のどこにも入れない。${short ? "この話" : "この物語"}の出来事として起こさず、登場人物にさせない。
 - キーワードや補足の希望、これまでの話の流れから自然に思いつく展開でも、上に当たるものは避け、別の出来事で話を組み立てる。${serial && serial.index + 1 < serial.total ? "\n- 次の話以降で起きることとして予告・先取りもしない。" : ""}`
           : ""
-      }`,
+      }${rulesBlock(req.shared?.rules, "あらすじ・登場人物の名前と設定を、決まり事に沿って考える。")}`,
     },
   ];
 }
@@ -309,7 +313,7 @@ ${s.shared ? `\n${sharedInstructions(s.shared, "bible")}\n` : ""}
 - ${short ? "この話" : "この物語"}では次のことを書かない(禁止事項・厳守):${parseForbidden(s.forbidden).join("、")}。禁じた行為を前提にした設定にしない(例:禁じた使い方を名物料理の作り方や人物の習慣にしない)。物そのものを設定から消す必要はない。
 ${explainForbidden(parseForbidden(s.forbidden))}`
           : ""
-      }`,
+      }${rulesBlock(rulesOf(s), "設定資料のすべての項目を、決まり事に沿って作る。本文を書くときに決まり事を守るのに必要な設定(人物の名前など)は、ここで決めておく。")}`,
     },
   ];
 }
@@ -373,7 +377,7 @@ ${acquiringEntries(s.shared)
 - それより前の場面の beats では、持っている・使う展開にしないこと(探す、目指す、話題にするのはよい)。
 - acquireScenes に、上のそれぞれについて、name(上の名称をそのまま)、chapter(章の番号。1始まり)、scene(その章の中の場面の番号。1始まり)を入れること。`
           : "\n- acquireScenes は空配列にする。"
-      }`,
+      }${rulesBlock(rulesOf(s), "plan と beats も、決まり事に沿って書く。本文で守るのに必要なこと(人物の名前など)は、beats の中で具体的に決めておく。")}`,
     },
   ];
 }
@@ -466,7 +470,7 @@ ${linesText(opts.later)}
 - これらは後の場面で使うので、この場面では誰にも言わせないこと(同じ意味の言い回しも避ける)。
 `
     : ""
-}${revisionRules(story, ci)}${forbiddenRules(story, ci)}本文のみを出力してください。${
+}${rulesBlock(rulesOf(story), "この場面の本文で、当てはまる決まり事をすべて守る。場面構成や直前の本文が決まり事に沿っていなくても、この場面では守る。")}${revisionRules(story, ci)}${forbiddenRules(story, ci)}本文のみを出力してください。${
   forbiddenOf(story, ci).length ? `禁止事項(${forbiddenOf(story, ci).join("、")})に当たる行為・出来事は書かないこと。` : ""
 }`;
 
@@ -854,6 +858,41 @@ ${bracketRules(story)}
   ];
 }
 
+/** 本文(章、または1場面)に、物語全体での決まり事に反する箇所がないかを点検する */
+export function rulesCheckPrompt(story: Story, ci: number, si?: number): ChatMessage[] {
+  const ch = story.chapters[ci];
+  const scope = si === undefined ? undefined : sceneScope(story, ci, si);
+  const forbidden = forbiddenOf(story, ci);
+  const names = story.bible.characters.map((c) => `${c.name}${c.role ? `(${c.role})` : ""}`).join("、");
+  return [
+    { role: "system", content: `あなたは小説の校閲者です。本文が、作者の決めた決まり事に沿っているかを点検します。出力はJSONのみ。` },
+    {
+      role: "user",
+      content: `【物語全体での決まり事】
+${numberedRules(rulesOf(story))}
+
+【設定資料の登場人物】
+${names || "(なし)"}
+${revisionRules(story, ci)}
+${scope?.before ? `【この場面より前の本文(参考。点検の対象ではない)】\n${tail(scope.before, 2500)}\n\n` : ""}【点検する本文:${scope?.label ?? `第${ci + 1}章「${ch.title}」`}】
+${scope?.text ?? ch.body}
+
+【点検する本文】のうち、決まり事に反している箇所だけを issues に挙げてください(最大10件)。
+- 「〜すること」は、当てはまる場面なのにしていない箇所、「〜しないこと」は、している箇所を挙げる。
+- 決まり事に関係のない問題(誤字、文章の質、設定との食い違い)は挙げない。反しているかはっきりしないものも挙げない。決まり事を文字どおりより広げて当てはめない(人物の名前の決まりは、一人の人物として話す・動く人だけが対象で、「村人たち」「人々」「子供たち」のような集団や群衆の描写は反していない)。
+- 決まり事が当てはまるものが出てこないだけなら、反していることにはならない。話全体を見ないと分からない決まり事(話のどこかで必ず何かをする、など)は、${si === undefined ? "この章" : "この場面"}になくても挙げない。
+- quote:【点検する本文】の該当箇所を、一字一句そのまま、10〜60字程度で抜き出す(本文中に1回しか現れない部分にする)。
+- rule:反している決まり事の番号。
+- problem:どう反しているかを簡潔に。
+- violates:problem を書いたうえで見直し、本当に反していれば true、反していなければ false。
+- replacement:quote を置き換える修正案(quote と同じ範囲を、決まり事に沿うように直した文字列)。前後の本文にそのままつながるようにする。同じ人物・物は、どの修正案でも同じ名前・呼び方にし、本文や設定資料に名前があればそれを使う。置き換えで直せない場合は空文字にする。${
+        forbidden.length ? `\n- replacement に禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(forbidden)}` : ""
+      }
+反している箇所がなければ issues は空配列にしてください。`,
+    },
+  ];
+}
+
 /** 短編集の共通の登場人物(と世界観)を考える */
 export function castPrompt(opts: {
   title: string;
@@ -862,6 +901,8 @@ export function castPrompt(opts: {
   world: string;
   existing: string[];
   count: number;
+  /** 物語全体での決まり事 */
+  rules?: string[];
 }): ChatMessage[] {
   return [
     {
@@ -878,7 +919,7 @@ ${opts.note.trim() ? `補足の希望:${opts.note.trim()}\n` : ""}${opts.world.t
 【条件】
 - どの話にも登場させやすく、話ごとに違う一面を見せられる魅力的な人物にする(企画ID:${rand()})。
 - 各人物について name(日本語表記の氏名)、reading(読み仮名)、role(短編集での役割)、age、appearance(外見)、personality(性格)、speech(口調・一人称・二人称の呼び方の例)、background(経歴)、relations(他のレギュラーとの関係)を具体的に。bracket はセリフの括弧で、ふつうに声に出して話す人物は「」。念話・テレパシー・人ならざる存在の声など特別な話し方をする人物だけ『』、機械音声やシステムなどは【】にする。
-- world:${opts.world.trim() ? "与えられた世界観をそのまま返す。" : "短編集全体の舞台・世界観を150〜300字で考える。"}`,
+- world:${opts.world.trim() ? "与えられた世界観をそのまま返す。" : "短編集全体の舞台・世界観を150〜300字で考える。"}${rulesBlock(opts.rules, "人物の名前・設定と世界観を、決まり事に沿って考える。")}`,
     },
   ];
 }
@@ -918,6 +959,8 @@ export function entriesPrompt(opts: {
   cast: string[];
   existing: string[];
   count: number;
+  /** 物語全体での決まり事 */
+  rules?: string[];
 }): ChatMessage[] {
   const what = {
     places: "何度も舞台になる場所",
@@ -935,7 +978,7 @@ export function entriesPrompt(opts: {
 ${opts.note.trim() ? `補足の希望:${opts.note.trim()}\n` : ""}${opts.world.trim() ? `世界観:${opts.world.trim()}\n` : ""}${opts.cast.length ? `レギュラーの登場人物:${opts.cast.join("、")}\n` : ""}${opts.existing.length ? `既にある設定:${opts.existing.join("、")}(重複させない)\n` : ""}
 【条件】
 - どの話でも同じものとして登場させられるよう、名称と設定をはっきり決める(企画ID:${rand()})。
-- name は名称、description は外見・特徴・由来・できること/できないことなどを80〜160字で具体的に。`,
+- name は名称、description は外見・特徴・由来・できること/できないことなどを80〜160字で具体的に。${rulesBlock(opts.rules, "名称と説明を、決まり事に沿って考える。")}`,
     },
   ];
 }
@@ -967,7 +1010,7 @@ ${lines.length ? `\n【必ず入れるセリフ】\n${linesText(lines)}\n` : ""}
         order.length > 1 ? `\n- この場面のセリフは、次の順番で登場させる:\n${linesText(order)}` : ""
       }
 - それ以外の部分はなるべく変えない。場面を短くしない。
-${forbiddenRules(story, ci)}
+${rulesBlock(rulesOf(story), "書き足す会話や書き直す文でも、決まり事を守る。")}${forbiddenRules(story, ci)}
 【場面の本文】
 ${scene}
 
@@ -996,7 +1039,7 @@ ${ch.beats.map((b, i) => `${i + 1}回目:${b}`).join("\n")}
 - titles に、${ch.beats.length}個のサブタイトルを順番に入れる(要素数は必ず${ch.beats.length})。
 - 各回の内容が伝わり、読みたくなる、Web小説らしいサブタイトルにする。1つ20字以内。
 - 結末やどんでん返しをそのまま書いてネタバレしない。
-- 「第1回」などの番号や、かぎ括弧は付けない。`,
+- 「第1回」などの番号や、かぎ括弧は付けない。${rulesBlock(rulesOf(story), "サブタイトルに当てはまる決まり事(言葉の使い方や表記など)があれば守る。")}`,
     },
   ];
 }
@@ -1139,7 +1182,7 @@ export function revisionRules(story: Story, ci: number): string {
 【作者の修正の指示(最優先)】
 ${r}
 - この指示は、設定資料・これまでの展開・直前の本文よりも優先する。設定資料やこれまでの本文に指示と食い違う内容があっても、指示に従う。
-- ただし、禁止事項と指定のセリフの決まりは、これまでどおり守る。
+- ただし、禁止事項と指定のセリフの決まりは、これまでどおり守る。${rulesOf(story).length ? "物語全体での決まり事も、この指示とはっきり食い違うところ以外は守る。" : ""}
 `;
 }
 
@@ -1223,7 +1266,7 @@ ${c.note.trim()}
 - synopsis・plan:指摘と食い違う部分だけを直した全文。直す必要がなければ、元の文をそのまま返す。
 - beats:場面構成。要素数は必ず${ch?.beats.length ?? 0}にする。指摘と食い違う場面だけを直し、ほかの場面は元の文をそのまま返す。${mode === "partial" ? "部分修正なので、出来事は変えず、指摘された事実の書き方だけを直す。" : ""}
 - notes:設定資料の追記のうち、指摘と食い違うものを直した全文(name は上の表記と同じ)。直す必要のあるものだけを入れ、なければ空配列。
-- 作者の指摘を、設定資料やこれまでの本文より優先する。${forbiddenOf(story, 0).length ? `\n- 禁止事項(${forbiddenOf(story, 0).join("、")})に当たる出来事は、構成にも入れない。` : ""}`,
+- 作者の指摘を、設定資料やこれまでの本文より優先する。${forbiddenOf(story, 0).length ? `\n- 禁止事項(${forbiddenOf(story, 0).join("、")})に当たる出来事は、構成にも入れない。` : ""}${rulesForFix(rulesOf(story))}`,
     },
   ];
 }
@@ -1258,7 +1301,7 @@ ${c.note.trim()}
 - 段落の区切りは改行1つ。空行を入れない。文体・口調・視点は前後に合わせる。
 - 指摘と関係のないところは変えない。${keepLines.length ? `\n- 次のセリフは作者が指定したものなので、一字も変えずに残す:${keepLines.join("")}` : ""}${
         items.length ? `\n- 禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(items)}` : ""
-      }`,
+      }${rulesForFix(rulesOf(story))}`,
     },
   ];
 }
@@ -1284,7 +1327,7 @@ ${c.note.trim()}
 - quote:本文の該当箇所を、一字一句そのまま抜き出す(本文中に1回しか現れない部分。1〜3文程度)。■の見出しは含めない。
 - problem:指摘とどう食い違っているかを簡潔に。
 - replacement:quote と置き換える文章。前後の本文にそのままつながるようにする。
-- 指摘と関係のない箇所は挙げない。${items.length ? `\n- replacement に禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(items)}` : ""}`,
+- 指摘と関係のない箇所は挙げない。${items.length ? `\n- replacement に禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(items)}` : ""}${rulesForFix(rulesOf(story))}`,
     },
   ];
 }
@@ -1324,7 +1367,7 @@ ${scenes[si] ?? ""}
 - rewrite:食い違いが場面の出来事の中心にあり、置き換えでは直せず、場面を書き直す必要があれば true。
 - reason:判断の理由を60字以内で。食い違いがなければ issues は空配列、rewrite は false。${
         forbiddenOf(story, 0).length ? `\n- replacement に禁止事項(書かない行為・出来事)を書き込まない。\n${explainForbidden(forbiddenOf(story, 0))}` : ""
-      }`,
+      }${rulesForFix(rulesOf(story))}`,
     },
   ];
 }
@@ -1349,7 +1392,7 @@ ${ch ? `\n【この話の章のあらすじ】\n${ch.plan}\n\n【この話の場
 - conflict が false のとき:synopsis・plan は空文字、beats・notes は空配列。${
         forbiddenOf(story, 0).length ? `
 - 直した synopsis・plan・beats に、この話の禁止事項(${forbiddenOf(story, 0).join("、")})に当たる出来事を入れない。` : ""
-      }`,
+      }${rulesForFix(rulesOf(story))}`,
     },
   ];
 }

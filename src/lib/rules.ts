@@ -1,0 +1,67 @@
+// 物語全体での決まり事(全話に共通する「〜すること」「〜しないこと」)の解釈と、プロンプトに入れる文。
+// 禁止事項(その話・章で書かない行為)と違い、「モブにも名前を付けること」のような、することの決まりも書ける。
+// (外部に依存しないので、tests/ から node で直接テストできる)
+
+/** 決まり事の入力(1行に1つ)を項目に分ける。文で書くものなので、読点では区切らない */
+export function parseRules(text: string | undefined): string[] {
+  const items = (text ?? "")
+    .split("\n")
+    .map((t) => t.replace(/^[\s　]*(?:[-・*●■]|\d+[.)．](?!\d))?[\s　]*/, "").trim())
+    .filter(Boolean);
+  return [...new Set(items)];
+}
+
+/** 決まり事に番号を付けた一覧(校閲では、この番号でどの決まり事かを答えさせる) */
+export const numberedRules = (rules: string[]) => rules.map((r, i) => `${i + 1}. ${r}`).join("\n");
+
+/** 執筆や構成のプロンプトに入れる決まり事。how は、その処理での守り方。決まり事がなければ空文字 */
+export function rulesBlock(rules: string[] | undefined, how: string): string {
+  if (!rules?.length) return "";
+  return `
+【物語全体での決まり事(作者が決めた、全話に共通する決まり・厳守)】
+${numberedRules(rules)}
+- ${how}
+- 決まり事は、「新しい固有名詞は必要最小限にする」などの一般的な書き方の指示よりも優先する。
+- この話の禁止事項・指定のセリフ・作者の修正の指示と食い違うところだけは、そちらを優先する。
+- 当てはまるものがない決まり事のために、無理に人物や出来事を足さない。決まり事の文そのものや、決まり事を守ったという説明は書かない。
+`;
+}
+
+/** 本文を直す処理(部分修正・以降の話の確認など)で、直した文が決まり事を破らないようにする指示。前に改行を付けて箇条書きに続ける */
+export function rulesForFix(rules: string[] | undefined): string {
+  if (!rules?.length) return "";
+  return `
+- 直した文でも、作者が決めた次の「物語全体での決まり事」を守る(決まり事に沿って書かれている箇所を、決まり事を破る形に直さない)。決まり事を守らせるためだけの修正は、ここでは挙げない:
+${rules.map((r) => `  ・${r}`).join("\n")}`;
+}
+
+/** 校閲で見つかった、決まり事に反する箇所(モデルの答え) */
+export interface RuleFinding {
+  quote?: string;
+  rule?: number;
+  problem?: string;
+  violates?: boolean;
+  replacement?: string;
+}
+
+/** 指摘の書き出し。どの決まり事への指摘かを示し、無視した指摘を見分けるのにも使う */
+export const ruleLabel = (rule: string) => `決まり事「${rule}」:`;
+
+/** モデルの答えのうち、指摘として使えるもの(反すると答えたもので、番号が決まり事の一覧にあるもの)。同じ箇所の重なりは除く */
+export function readRuleFindings(raw: unknown, rules: string[]): { quote: string; rule: string; problem: string; replacement: string }[] {
+  const list = (raw as { issues?: unknown } | null)?.issues;
+  if (!Array.isArray(list)) return [];
+  const out: { quote: string; rule: string; problem: string; replacement: string }[] = [];
+  for (const x of list as RuleFinding[]) {
+    const quote = typeof x?.quote === "string" ? x.quote.trim() : "";
+    const rule = typeof x?.rule === "number" ? rules[x.rule - 1] : undefined;
+    if (x?.violates !== true || !quote || !rule || out.some((y) => y.quote === quote && y.rule === rule)) continue;
+    out.push({
+      quote,
+      rule,
+      problem: typeof x.problem === "string" ? x.problem.trim() : "",
+      replacement: typeof x.replacement === "string" ? x.replacement.trim() : "",
+    });
+  }
+  return out;
+}

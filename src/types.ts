@@ -317,6 +317,8 @@ export interface SharedContext {
   previous: string;
   /** 個人ではない話し手の括弧の決まり */
   speechRules?: SpeechRule[];
+  /** 物語全体での決まり事(1件ずつ)。なければ未設定 */
+  rules?: string[];
   /** カクヨム連載の場合、この話の位置と1回分の長さ */
   serial?: {
     index: number;
@@ -374,6 +376,8 @@ export interface Anthology {
   mode?: AnthologyMode;
   /** 共通の世界観・舞台 */
   world?: string;
+  /** 物語全体での決まり事(全話に共通する「〜すること」「〜しないこと」)。1行に1つ */
+  rules?: string;
   /** 共通の登場人物 */
   cast?: SharedCharacter[];
   /** 共通の場所・品物・用語 */

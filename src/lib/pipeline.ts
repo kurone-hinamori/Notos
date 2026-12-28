@@ -20,6 +20,8 @@ import {
   forbiddenJudgePrompt,
   forbiddenOf,
   insertLinePrompt,
+  rulesCheckPrompt,
+  rulesOf,
   kakuyomuPrompt,
   subtitlesPrompt,
   seriesTitlePrompt,
@@ -35,8 +37,10 @@ import {
 } from "./prompts";
 import { applyEdits, bodyKey, clearCorrections, findCorrection, strayLatin, keepsLines, locateEdit, modeOf, outlineChanges, applyNotes, sceneOf, sceneOfQuote } from "./correction";
 import { changedTermSentences, decideIssue, dropsMention, overlaps, planJudgement, readVerdicts, termsOf, type IssueDecision, type JudgeTarget, type TermSentence } from "./forbidden";
+import { readRuleFindings, ruleLabel } from "./rules";
 import {
   forbiddenJudgeSchema,
+  ruleIssuesSchema,
   bibleUpdateSchema,
   artCaptionSchema,
   artTranslateSchema,
@@ -238,7 +242,7 @@ export async function generateEntries(
 /** 短編集の共通の登場人物の案を考える */
 export async function generateCast(
   settings: Settings,
-  opts: { title: string; keywords: string[]; note: string; world: string; existing: string[]; count: number },
+  opts: Parameters<typeof castPrompt>[0],
   signal?: AbortSignal,
 ): Promise<{ world: string; characters: CharacterSheet[] }> {
   const r = await chatJson<{ world: string; characters: CharacterSheet[] }>(settings, {
@@ -976,6 +980,52 @@ async function judgeConsistency(
   return { decide: (k) => decideIssue(body, terms, issues[k], k, plan, v), violations };
 }
 
+/**
+ * 物語全体での決まり事に反する箇所を点検し、指摘(と修正案)として残す。
+ * 誤字の校閲と設定との照合には決まり事を渡さない(渡すと、モデルが「村人A」を改名するなどし、確かめる前に当ててしまう)。
+ * 代わりに、それらの修正を当て終えた本文を最後にここで点検するので、修正で決まり事が破られても指摘に残る。
+ * 名前を付けるなどの修正は、1箇所だけ当てると前後や後の場面の呼び方と食い違うので、自動では当てない。
+ */
+async function checkRules(ctx: Ctx, ci: number, si: number | undefined, ignored: Issue[]) {
+  const rules = rulesOf(ctx.get());
+  const body = scopeText(ctx.get(), ci, si);
+  if (!rules.length || !body.trim()) return;
+  const label = scopeLabel(ctx.get(), ci, si);
+  ctx.stage(`${label}の決まり事を点検中`);
+  const raw = await chatJson<unknown>(ctx.settings, {
+    messages: rulesCheckPrompt(ctx.get(), ci, si),
+    schema: ruleIssuesSchema,
+    signal: ctx.signal,
+    numPredict: 3000,
+    temperature: 0.1,
+  });
+  const lines = ctx.get().lines ?? [];
+  const issues: Issue[] = [];
+  for (const f of readRuleFindings(raw, rules)) {
+    // 校閲し直しても、無視した指摘はまた出さない
+    if (ignored.some((x) => x.quote === f.quote && x.problem.startsWith(ruleLabel(f.rule)))) continue;
+    let replacement = f.replacement === f.quote ? "" : f.replacement;
+    let note = "";
+    if (replacement) {
+      const next = body.replace(f.quote, () => replacement);
+      if (!keepsLines(body, next, lines)) note = "修正案が指定のセリフを変えてしまうため";
+      else if (strayLatin(body, replacement)) note = "修正案に本文にない英字が混じっているため";
+      else if (!(await rewriteKeepsForbidden(ctx, ci, body, next, false))) note = "修正案が禁止事項に当たる、または当たるか判定できなかったため";
+      if (note) replacement = "";
+    }
+    issues.push({
+      quote: f.quote,
+      problem: `${ruleLabel(f.rule)}${f.problem || "反しています"}${note ? `(${note}、修正案を取り消しました)` : ""}`,
+      replacement,
+      applied: false,
+      ...(si === undefined ? {} : { scene: si }),
+    });
+  }
+  if (!issues.length) return;
+  ctx.update((s) => void s.chapters[ci].issues.push(...issues));
+  ctx.log(`${label}:決まり事に反する箇所が${issues.length}件あります(修正案は自動では当てていません)`);
+}
+
 async function stepProofread(ctx: Ctx, ci: number, si?: number) {
   if (!scopeText(ctx.get(), ci, si).trim()) return;
   const changed = await proofreadBody(ctx, ci, si);
@@ -986,6 +1036,7 @@ async function stepProofread(ctx: Ctx, ci: number, si?: number) {
   // 括弧の記録は、整合性チェックの指摘として残す。校閲し直しても、無視した修正案はまた出さない
   const fresh = fixedBrackets.filter((x) => !ignored.some((y) => y.quote === x.quote && y.replacement === x.replacement));
   if (fresh.length) ctx.update((s) => void s.chapters[ci].issues.push(...fresh));
+  await checkRules(ctx, ci, si, ignored);
   ctx.update((s) => {
     const ch = s.chapters[ci];
     if (si === undefined) {

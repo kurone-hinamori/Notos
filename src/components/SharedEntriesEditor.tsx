@@ -19,7 +19,7 @@ export function SharedEntriesEditor(props: {
   /** 作品の id(新しく作っている途中なら、なし) */
   id?: string;
   /** ガチャで考えるときの手がかり */
-  context: { title: string; keywords: string[]; note: string; world: string; cast: string[] };
+  context: { title: string; keywords: string[]; note: string; world: string; cast: string[]; rules?: string[] };
   /** 経緯の話の名前(例:第2話「…」) */
   episodeLabel?: (episodeId: string) => string;
   /** 話の一覧。渡すと「登場する話」を選べる(新規作成の画面ではまだ話がないので渡さない) */
@@ -44,7 +44,7 @@ function KindEditor(props: {
   onChange: (fn: (shared: Shared) => Shared) => void;
   /** 作品の id(新しく作っている途中なら、なし) */
   id?: string;
-  context: { title: string; keywords: string[]; note: string; world: string; cast: string[] };
+  context: { title: string; keywords: string[]; note: string; world: string; cast: string[]; rules?: string[] };
   episodeLabel?: (episodeId: string) => string;
   episodes?: { id: string; label: string }[];
 }) {

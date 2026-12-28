@@ -36,7 +36,7 @@ export function CastEditor(props: {
   /** 作品の id(新しく作っている途中なら、なし) */
   id?: string;
   /** ガチャで考えるときの手がかり */
-  context: { title: string; keywords: string[]; note: string; world: string };
+  context: { title: string; keywords: string[]; note: string; world: string; rules?: string[] };
   /** 作品の id がなく、世界観が未入力のとき、ガチャで考えた世界観を受け取る */
   onWorld?: (world: string) => void;
   /** 経緯の話の名前(例:第2話「…」) */
