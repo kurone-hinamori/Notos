@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Anthology, Concept, Doc, Settings, Story } from "./types";
 import { isAnthology } from "./types";
 import { deleteStory, isUndecided, loadStory, saveStory } from "./lib/storage";
-import { pullConcept, runTask, summarizeCastChanges, type Ctx, type Task } from "./lib/pipeline";
+import { historyKeyOf, pullConcept, runTask, summarizeCastChanges, type Ctx, type Task } from "./lib/pipeline";
 import type { ConceptRequest } from "./lib/prompts";
 import { runAssist, type AssistRun, type AssistTask } from "./lib/assist";
 import { comfyIsLocal } from "./lib/comfy";
 import { settleImpacts } from "./lib/correction";
+import { onlyUnchecked } from "./lib/issues";
 import { applyConcept, conceptRequestFor, hasOpenIssues, historyTargets, isSeries, recordHistory, sharedContextFor } from "./lib/anthology";
 
 export interface RunState {
@@ -197,7 +198,7 @@ export function useStoryManager(settings: Settings) {
       pushLog("開始");
 
       /** 連作短編で1話を書き終えたら、共通の設定(人物・場所・品物・用語)に起きた変化を経緯として記録する */
-      const afterEpisode = async (ctx: Ctx, job: Job) => {
+      const afterEpisode = async (ctx: Ctx, job: Job, recheck: boolean) => {
         const a = ref.current;
         if (!isAnthology(a) || !isSeries(a) || job.episode === undefined) return;
         // 修正を採用した後(refresh)も、書き直した本文で経緯を記録し直す
@@ -206,9 +207,16 @@ export function useStoryManager(settings: Settings) {
         const names = historyTargets(a, e);
         const written = e.chapters.length > 0 && e.chapters.every((c) => c.beats.length > 0 && c.sceneDone >= c.beats.length);
         if (!names.length || !written) return;
+        // 決まり事の点検をやり直しただけで、記録済みの経緯のもとの内容から変わっていなければ、まとめ直さない
+        const key = historyKeyOf(e, names);
+        if (recheck && e.historyKey === key) return;
         ctx.stage("共通の設定の経緯を更新中");
         const changes = await summarizeCastChanges(ctx, names);
-        mutate((d) => recordHistory(d as Anthology, e.id, changes));
+        mutate((d) => {
+          recordHistory(d as Anthology, e.id, changes);
+          const x = (d as Anthology).episodes.find((y) => y.id === e.id);
+          if (x) x.historyKey = key;
+        });
         ctx.log(`共通の設定の経緯を更新しました(${changes.length}件)`);
       };
 
@@ -261,12 +269,13 @@ export function useStoryManager(settings: Settings) {
               if (genre) s.genre = genre;
             });
           }
+          const recheck = job.task.kind === "all" && !job.historyOnly && onlyUnchecked(target.get());
           if (!job.historyOnly) await runTask(ctx, job.task);
           // 構成・本文を丸ごと作り直したら、その話の修正をもとにした後の話の確認の結果は当てはまらなくなる
           if (job.episode !== undefined && (job.task.kind === "outline" || job.task.kind === "chapter") && isAnthology(ref.current)) {
             mutate((d) => void settleImpacts(d as Anthology));
           }
-          if (job.episode !== undefined) await afterEpisode(ctx, job);
+          if (job.episode !== undefined) await afterEpisode(ctx, job, recheck);
 
           const a = ref.current;
           // 止めるのは、まとめて生成するときだけ(修正の採用の後に続ける、以降の話の確認などは止めない)

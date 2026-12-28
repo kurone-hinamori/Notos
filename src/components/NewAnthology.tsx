@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { Anthology, AnthologyMode, EntryKind, Settings, SharedCharacter, SharedEntry } from "../types";
 import { createAnthology } from "../lib/storage";
-import { Field, Section } from "./ui";
+import { parseRules } from "../lib/rules";
+import { Field, Section, StoryRulesField } from "./ui";
 import { cleanKeywords } from "./ConceptGacha";
 import { CastEditor } from "./CastEditor";
 import { SharedEntriesEditor } from "./SharedEntriesEditor";
@@ -35,6 +36,7 @@ export function NewAnthology(props: { settings: Settings; serial?: boolean; onCr
   const [chars, setChars] = useState(serial ? 2250 : 2000);
   const [mode, setMode] = useState<AnthologyMode>("series");
   const [world, setWorld] = useState("");
+  const [rules, setRules] = useState<string | undefined>();
   const [cast, setCast] = useState<SharedCharacter[]>([]);
   const [shared, setShared] = useState<Partial<Record<EntryKind, SharedEntry[]>>>({});
   const kwList = cleanKeywords(keywords.split(/[,、，\s]+/));
@@ -51,6 +53,7 @@ export function NewAnthology(props: { settings: Settings; serial?: boolean; onCr
         scenes,
         charsPerScene: chars,
         world,
+        rules,
         cast,
         shared,
         genre: genre.trim(),
@@ -109,6 +112,9 @@ export function NewAnthology(props: { settings: Settings; serial?: boolean; onCr
             onChange={setWorld}
           />
         </Section>
+        <Section title="物語全体での決まり事(任意。あとから追加・変更できます)">
+          <StoryRulesField value={rules} onChange={setRules} />
+        </Section>
         <Section title="共通の登場人物(任意。あとから追加・変更できます)">
           <p className="muted small-text">
             複数の話に登場する人物です。各話でガチャを引く前に出演させる人物を選ぶと、その話では同一人物として扱われます。
@@ -116,7 +122,7 @@ export function NewAnthology(props: { settings: Settings; serial?: boolean; onCr
           <CastEditor
             cast={cast}
             onChange={(fn) => setCast(fn)}
-            context={{ title, keywords: kwList, note, world }}
+            context={{ title, keywords: kwList, note, world, rules: parseRules(rules) }}
             onWorld={setWorld}
           />
         </Section>
@@ -127,7 +133,7 @@ export function NewAnthology(props: { settings: Settings; serial?: boolean; onCr
           <SharedEntriesEditor
             shared={shared}
             onChange={(fn) => setShared(fn)}
-            context={{ title, keywords: kwList, note, world, cast: cast.map((c) => c.name) }}
+            context={{ title, keywords: kwList, note, world, cast: cast.map((c) => c.name), rules: parseRules(rules) }}
           />
         </Section>
         <Section title="規模">

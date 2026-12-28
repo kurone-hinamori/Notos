@@ -1,5 +1,6 @@
 import type { Issue } from "../../types";
 import type { Mutate } from "../StoryDetail";
+import { appliedText, applyIssue, countInScope, fixText, hasFix, revertIssue, setIssueState } from "../../lib/issues";
 
 export const isOpenIssue = (it: Issue) => !it.applied && !it.state;
 
@@ -7,7 +8,7 @@ export const isOpenIssue = (it: Issue) => !it.applied && !it.state;
 export function IssueList(props: {
   title: string;
   ci: number;
-  /** 章全体の本文(修正案の適用は章の本文に対して行う) */
+  /** 章全体の本文(場面の指摘の修正案は、その場面の中だけに当てる) */
   body: string;
   items: { it: Issue; i: number }[];
   running: boolean;
@@ -19,11 +20,7 @@ export function IssueList(props: {
   const open = items.filter(({ it }) => isOpenIssue(it));
 
   const setState = (i: number, state: Issue["state"]) =>
-    mutate((s) => {
-      const it = s.chapters[ci].issues[i];
-      if (state) it.state = state;
-      else delete it.state;
-    });
+    mutate((s) => setIssueState(s, ci, i, state));
 
   if (!items.length) return null;
   return (
@@ -42,17 +39,17 @@ export function IssueList(props: {
         {items.map(({ it, i }) => {
           const closed = it.state !== undefined;
           const label = it.state === "done" ? "対応済み" : it.state === "ignored" ? "無視" : it.applied ? "修正済み" : "要確認";
-          const count = it.replacement && !it.applied ? body.split(it.quote).length - 1 : 0;
+          const count = hasFix(it) && !it.applied ? countInScope(body, it, it.quote) : 0;
           return (
             <li key={i} className={closed ? "closed" : it.applied ? "applied" : ""}>
               <span className="badge">{label}</span>
               <div className="grow">
                 <div>{it.problem}</div>
                 {it.quote && <div className="quote">「{it.quote}」</div>}
-                {it.replacement && <div className="muted small-text">{it.applied ? "→ " : "修正案:"}{it.replacement}</div>}
+                {(it.applied || hasFix(it)) && <div className="muted small-text">{it.applied ? "→ " : "修正案:"}{it.applied ? appliedText(body, it) : fixText(it)}</div>}
                 <div className="row wrap issue-actions">
                   {it.quote && (
-                    <button className="small" onClick={() => props.locate(it.applied ? it.replacement : it.quote)}>
+                    <button className="small" onClick={() => props.locate(it.applied ? appliedText(body, it) : it.quote)}>
                       本文で表示
                     </button>
                   )}
@@ -60,29 +57,19 @@ export function IssueList(props: {
                     <button
                       className="small"
                       disabled={running}
-                      onClick={() =>
-                        mutate((s) => {
-                          const c = s.chapters[ci];
-                          if (c.body.split(it.replacement).length === 2) c.body = c.body.replace(it.replacement, () => it.quote);
-                          c.issues[i].applied = false;
-                        })
-                      }
+                      onClick={() => mutate((s) => revertIssue(s.chapters[ci], i))}
                     >
                       元に戻す
                     </button>
                   )}
-                  {!it.applied && !closed && it.replacement && (
+                  {!it.applied && !closed && hasFix(it) && (
                     <button
                       className="small"
                       disabled={running || count === 0}
                       title={count === 0 ? "引用が本文と一致しないため、自動では適用できません。本文を直接直してください。" : ""}
                       onClick={() => {
                         if (count > 1 && !window.confirm(`同じ文が${count}箇所あります。最初の箇所に適用しますか?`)) return;
-                        mutate((s) => {
-                          const c = s.chapters[ci];
-                          c.body = c.body.replace(it.quote, () => it.replacement);
-                          c.issues[i].applied = true;
-                        });
+                        mutate((s) => applyIssue(s.chapters[ci], i));
                       }}
                     >
                       この修正案を適用

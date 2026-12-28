@@ -18,7 +18,7 @@ import { SceneBodyTab } from "./tabs/SceneBodyTab";
 import type { CorrectionControl } from "./tabs/CorrectionPanel";
 import { BibleTab } from "./tabs/BibleTab";
 import { ExportTab } from "./tabs/ExportTab";
-import { BracketSelect, Field, PreviousStory, RubyRulesEditor, Section, SectionMenu } from "./ui";
+import { BracketSelect, Field, PreviousStory, RubyRulesEditor, StoryRulesField, Section, SectionMenu } from "./ui";
 import { buildRubyRules } from "../lib/notation";
 import { CastEditor } from "./CastEditor";
 import {
@@ -37,6 +37,7 @@ import {
 import { settleImpacts } from "../lib/correction";
 import { SharedEntriesEditor } from "./SharedEntriesEditor";
 import { KakuyomuPosts } from "./Kakuyomu";
+import { parseRules } from "../lib/rules";
 import { parseLines, sameName } from "../lib/text";
 
 /** 短編集の種類の選択 */
@@ -807,6 +808,7 @@ function InfoTab({
   const sections: [string, string][] = [
     ["info-about", isKakuyomu(a) ? "連載の情報" : "短編集の情報"],
     ["info-world", isKakuyomu(a) ? "世界観" : "短編集の種類"],
+    ["info-rules", "物語全体での決まり事"],
     ["info-speech", "セリフの括弧の決まり"],
     ["info-cast", "共通の登場人物"],
     ["info-shared", "共通の場所・品物・用語"],
@@ -890,6 +892,9 @@ function InfoTab({
           onChange={(v) => mutate((d) => void (d.world = v))}
         />
       </Section>
+      <Section id="info-rules" title="物語全体での決まり事">
+        <StoryRulesField value={a.rules} onChange={(v) => mutate((d) => void (d.rules = v))} />
+      </Section>
       <Section id="info-speech" title="セリフの括弧の決まり">
         <SpeechRulesEditor rules={a.speechRules ?? []} onChange={(v) => mutate((d) => void (d.speechRules = v))} />
       </Section>
@@ -906,7 +911,7 @@ function InfoTab({
             })
           }
           id={a.id}
-          context={{ title: a.title, keywords: a.keywords, note: a.note, world: a.world ?? "" }}
+          context={{ title: a.title, keywords: a.keywords, note: a.note, world: a.world ?? "", rules: parseRules(a.rules) }}
           episodeLabel={label}
         />
       </Section>
@@ -915,7 +920,7 @@ function InfoTab({
           shared={a.shared ?? {}}
           onChange={(fn) => mutate((d) => void (d.shared = fn(d.shared ?? {})))}
           id={a.id}
-          context={{ title: a.title, keywords: a.keywords, note: a.note, world: a.world ?? "", cast: (a.cast ?? []).map((c) => c.name) }}
+          context={{ title: a.title, keywords: a.keywords, note: a.note, world: a.world ?? "", cast: (a.cast ?? []).map((c) => c.name), rules: parseRules(a.rules) }}
           episodeLabel={label}
           episodes={a.episodes.map((e, i) => ({ id: e.id, label: `第${i + 1}話${e.title ? `「${e.title}」` : ""}` }))}
         />

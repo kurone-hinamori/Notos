@@ -77,6 +77,10 @@ export interface Issue {
   state?: "done" | "ignored";
   /** 場面ごとに校閲した場合の、指摘のある場面(0始まり)。未設定は章全体の指摘 */
   scene?: number;
+  /** 引用が本文と一致しない指摘:点検したときの本文の目印(本文が変わったら、無視の記録を引き継がない) */
+  bodyKey?: string;
+  /** 決まり事を点検できなかった記録。要確認のままなら点検が済んでいないので完成にせず、次の生成で点検だけをやり直す */
+  unchecked?: true;
 }
 
 export interface Chapter {
@@ -262,6 +266,8 @@ export interface Story {
   corrections?: Correction[];
   /** 前の話の修正の影響を確認した結果(最後に確認したもの) */
   impact?: ImpactReport;
+  /** 共通の設定の経緯をまとめたときの、もとの内容の目印(同じ内容から経緯をまとめ直さないため) */
+  historyKey?: string;
   /** 構成や話を作り直す前の内容(1つ前だけ) */
   previous?: Pick<Story, "title" | "tagline" | "genre" | "synopsis" | "characters" | "bible" | "chapters" | "status" | "corrections" | "impact">;
 }
@@ -317,6 +323,8 @@ export interface SharedContext {
   previous: string;
   /** 個人ではない話し手の括弧の決まり */
   speechRules?: SpeechRule[];
+  /** 物語全体での決まり事(1件ずつ)。なければ未設定 */
+  rules?: string[];
   /** カクヨム連載の場合、この話の位置と1回分の長さ */
   serial?: {
     index: number;
@@ -374,6 +382,8 @@ export interface Anthology {
   mode?: AnthologyMode;
   /** 共通の世界観・舞台 */
   world?: string;
+  /** 物語全体での決まり事(全話に共通する「〜すること」「〜しないこと」)。1行に1つ */
+  rules?: string;
   /** 共通の登場人物 */
   cast?: SharedCharacter[];
   /** 共通の場所・品物・用語 */

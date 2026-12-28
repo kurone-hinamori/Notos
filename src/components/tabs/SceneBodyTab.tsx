@@ -1,20 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { Issue, Story } from "../../types";
+import type { Story } from "../../types";
 import type { Task } from "../../lib/pipeline";
-import { sceneProofreadOf, swapScene } from "../../lib/pipeline";
+import { sceneOfIssue, sceneProofreadOf } from "../../lib/issues";
+import { swapScene } from "../../lib/pipeline";
 import type { Mutate } from "../StoryDetail";
-import { countChars, splitScenes } from "../../lib/text";
+import { countChars, splitScenes, withoutBlankLines } from "../../lib/text";
 import { keepPlace, readPlace } from "../../lib/place";
 import { isWeb } from "../../lib/platform";
 import { IssueList, isOpenIssue, selectInTextarea } from "./IssueList";
 import { CorrectionPanel, type CorrectionControl, type Selection } from "./CorrectionPanel";
-
-/** 指摘がどの場面のものか。場面ごとに校閲する前の指摘は、引用の場所から決める(見つからなければ -1) */
-function sceneOfIssue(it: Issue, scenes: string[]): number {
-  if (it.scene !== undefined) return it.scene;
-  const q = it.applied ? it.replacement : it.quote;
-  return q ? scenes.findIndex((s) => s.includes(q)) : -1;
-}
 
 /** 短編集・連載の話の本文。場面ごとに表示・編集し、場面ごとに書き直し・校閲する */
 export function SceneBodyTab(props: {
@@ -115,7 +109,7 @@ export function SceneBodyTab(props: {
 
   const edit = (value: string) => {
     // 場面の中には空行を入れない(空行は場面の区切りなので、入れると場面が分かれてしまう)
-    const v = value.replace(/\n[ \t　]*\n/g, "\n");
+    const v = withoutBlankLines(value);
     setDraft(v);
     if (!v.trim()) return;
     mutate((s) => {
@@ -177,7 +171,7 @@ export function SceneBodyTab(props: {
             <button
               disabled={running || !written}
               title="書き直す前の本文と入れ替えます。もう一度押すと、今の本文に戻ります"
-              onClick={() => mutate((s) => swapScene(s.chapters[ci], si))}
+              onClick={() => mutate((s) => swapScene(s, ci, si))}
             >
               1つ前と入れ替える
             </button>
