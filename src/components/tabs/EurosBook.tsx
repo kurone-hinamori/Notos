@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { BookImages, Doc, EurosRef, Settings } from "../../types";
 import { artPlaces } from "../../lib/art";
 import { blockers, candidates, cautions, emptyBookImages, findImage, PURPOSE_LABEL, type Candidate, type EurosLibrary, type Slot } from "../../lib/euros";
@@ -8,9 +9,11 @@ import { Section } from "../ui";
 // 本に入れる表紙・口絵・章扉・挿絵を、Euros の作品の画像から選ぶ。
 // 候補に出すのは、用途が合い、Euros で「販売に使える」と印が付いた画像だけ。
 
-function EurosThumb(props: { artworkId: string; file: string; onClick?: () => void; title?: string }) {
+/** lib は一覧を読み直したことを知るために受け取る(読めなかった画像だけ、読み直したときにもう一度読む) */
+function EurosThumb(props: { artworkId: string; file: string; lib: EurosLibrary | null; onClick: () => void; title?: string; needImage?: boolean }) {
   const [url, setUrl] = useState("");
   const [failed, setFailed] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
     let made = "";
@@ -18,17 +21,23 @@ function EurosThumb(props: { artworkId: string; file: string; onClick?: () => vo
     setFailed("");
     void eurosImage(props.artworkId, props.file)
       .then((bytes) => {
+        if (!alive) return;
         made = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
-        if (alive) setUrl(made);
+        setUrl(made);
       })
       .catch((e) => alive && setFailed(e instanceof Error ? e.message : String(e)));
     return () => {
       alive = false;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [props.artworkId, props.file]);
+  }, [props.artworkId, props.file, attempt]);
+  useEffect(() => {
+    if (failed) setAttempt((n) => n + 1);
+  }, [props.lib]);
+  // 読めない画像は選べないようにする。disabled にすると読めない理由(title)が出ないことがあるので、押しても何もしない形にする
+  const blocked = !!failed && !!props.needImage;
   return (
-    <button className="art-thumb" onClick={props.onClick} title={failed || props.title}>
+    <button className="art-thumb" onClick={blocked ? undefined : props.onClick} aria-disabled={blocked} style={blocked ? { cursor: "not-allowed" } : undefined} title={failed || props.title}>
       {url && !failed ? <img src={url} alt="" onError={() => setFailed("画像を表示できませんでした")} /> : <span className="muted small-text">{failed ? "読めません" : "読み込み中"}</span>}
     </button>
   );
@@ -43,7 +52,10 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
   const [lib, setLib] = useState<EurosLibrary | null>(null);
   const [error, setError] = useState("");
   const [picking, setPicking] = useState<Picking | null>(null);
-  const [zoom, setZoom] = useState<Candidate | null>(null);
+  // 選ぶ画面で一覧を読み直している間は true(前の一覧の候補を出さない)
+  const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [zoom, setZoom] = useState<EurosRef | null>(null);
   const [sceneOf, setSceneOf] = useState<Record<string, number>>({});
   const chosen = doc.bookImages ?? emptyBookImages();
   const places = artPlaces(doc);
@@ -51,27 +63,54 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
 
   // 続けて読んだとき、先に頼んだ古い結果で上書きしないための番号
   const loadNo = useRef(0);
-  const reload = useCallback(() => {
+  /** 一覧を読み直す。読めなければ理由を出して null を返す */
+  const reload = useCallback(async (): Promise<EurosLibrary | null> => {
     const no = ++loadNo.current;
-    eurosLibrary()
-      .then((l) => {
-        if (no !== loadNo.current) return;
+    try {
+      const l = await eurosLibrary();
+      if (no === loadNo.current) {
         setLib(l);
         setError("");
-      })
-      .catch((e) => no === loadNo.current && setError(`Euros のライブラリを読めませんでした:${e instanceof Error ? e.message : String(e)}`));
+      }
+      return l;
+    } catch (e) {
+      if (no === loadNo.current) setError(`Euros のライブラリを読めませんでした:${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
   }, []);
-  // この画面を開いたまま Euros で描き直すと、前の一覧の画像はもうないことがある。Notos に戻ったときに読み直す
+  // この画面を開いたまま Euros で描き直すと、前の一覧の画像はもうないことがある。Notos に戻ったときに読み直す。
+  // 戻り方によって届く知らせが違うことがあるので、画面とウィンドウの両方で受ける
   useEffect(() => {
-    reload();
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
+    void reload();
+    const back = () => void reload();
+    const shown = () => document.visibilityState === "visible" && back();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", shown);
+    const unlisten = getCurrentWindow().onFocusChanged((e) => e.payload && back());
+    unlisten.catch(() => undefined);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", shown);
+      void unlisten.then((stop) => stop()).catch(() => undefined);
+    };
   }, [reload]);
 
-  /** 選ぶ画面を開く(いつも今の一覧から選ぶように読み直す) */
-  const pick = (p: Picking) => {
-    reload();
+  // いま開いている選ぶ画面。読み終わるのを待つ間に閉じたか、開き直したかを見分ける
+  const open = useRef<Picking | null>(null);
+  const choosing = useRef(false);
+  useEffect(() => () => void (open.current = null), []);
+  const close = () => {
+    open.current = null;
+    setPicking(null);
+  };
+  /** 選ぶ画面を開く。読み直しが終わるまで候補を出さない */
+  const pick = async (p: Picking) => {
+    open.current = p;
+    setNotice("");
+    setLoading(true);
     setPicking(p);
+    await reload();
+    if (open.current === p) setLoading(false);
   };
 
   const edit = (m: (b: BookImages) => void) =>
@@ -80,8 +119,17 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
       m(d.bookImages);
     });
 
-  const choose = (c: Candidate) => {
-    if (!picking) return;
+  const choose = async (c: Candidate) => {
+    if (!picking || choosing.current) return;
+    choosing.current = true;
+    setNotice("");
+    // 候補を出したあとで Euros から消えていることがあるので、選ぶ直前にもう一度確かめる
+    const now = await reload();
+    choosing.current = false;
+    if (open.current !== picking) return;
+    if (!now) return setNotice("画像がまだあるかを確かめられなかったので、選びませんでした。「読み直す」を押してから選んでください。");
+    if (!candidates(now.artworks, picking.slot, doc.id).some((x) => x.artwork.id === c.artwork.id && x.image.id === c.image.id))
+      return setNotice("その画像は Euros で消されたか、使えなくなったので、選びませんでした。");
     const ref = { artworkId: c.artwork.id, imageId: c.image.id };
     const { slot, place, scene } = picking;
     edit((b) => {
@@ -94,7 +142,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
         list.sort((x, y) => x.scene - y.scene);
       }
     });
-    setPicking(null);
+    close();
   };
 
   /** 選んだ画像の表示(本に入れられない理由・確かめてほしいことも出す) */
@@ -104,7 +152,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
     const notes = c ? cautions(c, slot, doc.title, author) : [];
     return (
       <div className="row wrap" key={`${slot}-${ref.artworkId}-${ref.imageId}-${label ?? ""}`}>
-        {c ? <EurosThumb artworkId={c.artwork.id} file={c.image.file} onClick={() => setZoom(c)} /> : <div className="art-thumb muted small-text">なし</div>}
+        {c ? <EurosThumb artworkId={c.artwork.id} file={c.image.file} lib={lib} onClick={() => setZoom(ref)} /> : <div className="art-thumb muted small-text">なし</div>}
         <div className="stack grow">
           {label && <strong>{label}</strong>}
           {c && (
@@ -133,6 +181,10 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
     );
   };
 
+  // 一覧を読めない・ライブラリがない理由(選ぶ画面の中にも出す)
+  const problem = error || (lib && !lib.found ? `Euros のライブラリが見つかりません(${lib.library})` : "");
+  // 拡大表示も今の一覧から引き直す(開いている間に Euros で消されたら、そう出す)
+  const zoomed = zoom && lib ? findImage(lib.artworks, zoom) : undefined;
   const list = picking && lib ? candidates(lib.artworks, picking.slot, doc.id) : [];
   const usableCount = lib ? new Set(["cover", "front", "head", "scene"].flatMap((s) => candidates(lib.artworks, s as Slot, doc.id).map((c) => c.image.id))).size : 0;
 
@@ -142,10 +194,10 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
         表紙・口絵・章扉・挿絵は Euros で作り、ここで選びます。候補に出るのは、Euros で用途を決めた作品のうち「販売に使える」と印が付いた画像だけです。挿絵は白黒にして本に入れます。Euros の画像を1枚でも選ぶと、EPUB には選んだ Euros の画像だけが入ります。
       </p>
       <div className="row wrap">
-        <span className={error || (lib && !lib.found) ? "error small-text" : "muted small-text"}>
-          {error || (!lib ? "Euros のライブラリを読んでいます…" : !lib.found ? `Euros のライブラリが見つかりません(${lib.library})` : `Euros のライブラリ:${lib.library}(本に使える画像 ${usableCount}枚)`)}
+        <span className={problem ? "error small-text" : "muted small-text"}>
+          {problem || (!lib ? "Euros のライブラリを読んでいます…" : `Euros のライブラリ:${lib.library}(本に使える画像 ${usableCount}枚)`)}
         </span>
-        <button className="small" onClick={reload}>
+        <button className="small" onClick={() => void reload()}>
           読み直す
         </button>
       </div>
@@ -155,7 +207,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
         choice(chosen.cover, "cover", () => edit((b) => void delete b.cover))
       ) : (
         <div className="row">
-          <button className="small" disabled={!lib} onClick={() => pick({ slot: "cover" })}>
+          <button className="small" disabled={!lib} onClick={() => void pick({ slot: "cover" })}>
             表紙を選ぶ
           </button>
         </div>
@@ -164,7 +216,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
       <h4>カラー口絵・登場人物紹介・地図</h4>
       {chosen.front.map((ref, i) => choice(ref, "front", () => edit((b) => void b.front.splice(i, 1)), `${i + 1}枚目`))}
       <div className="row">
-        <button className="small" disabled={!lib} onClick={() => pick({ slot: "front" })}>
+        <button className="small" disabled={!lib} onClick={() => void pick({ slot: "front" })}>
           ＋ 追加
         </button>
       </div>
@@ -180,7 +232,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
               choice(head, "head", () => edit((b) => void delete b.heads[p.key]), "章扉")
             ) : (
               <div className="row">
-                <button className="small" disabled={!lib} onClick={() => pick({ slot: "head", place: p.key })}>
+                <button className="small" disabled={!lib} onClick={() => void pick({ slot: "head", place: p.key })}>
                   章扉を選ぶ
                 </button>
               </div>
@@ -205,7 +257,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
                   </option>
                 ))}
               </select>
-              <button className="small" disabled={!lib} onClick={() => pick({ slot: "scene", place: p.key, scene: at })}>
+              <button className="small" disabled={!lib} onClick={() => void pick({ slot: "scene", place: p.key, scene: at })}>
                 ＋ 挿絵を追加
               </button>
             </div>
@@ -214,14 +266,18 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
       })}
 
       {picking && (
-        <div className="art-zoom" onClick={() => setPicking(null)}>
+        <div className="art-zoom" onClick={close}>
           <div className="art-zoom-body euros-pick" onClick={(e) => e.stopPropagation()}>
             <strong>{picking.slot === "cover" ? "表紙" : picking.slot === "front" ? "口絵など" : picking.slot === "head" ? "章扉" : "挿絵"}を選ぶ</strong>
-            {list.length ? (
+            {notice && <span className="error small-text">{notice}</span>}
+            {!loading && problem && <span className="error small-text">{problem}</span>}
+            {loading ? (
+              <p className="muted small-text">Euros のライブラリを読んでいます…</p>
+            ) : problem ? null : list.length ? (
               <div className="row wrap">
                 {list.map((c) => (
                   <div key={`${c.artwork.id}-${c.image.id}`} className="stack" style={{ width: 130 }}>
-                    <EurosThumb artworkId={c.artwork.id} file={c.image.file} onClick={() => choose(c)} title="これを選ぶ" />
+                    <EurosThumb artworkId={c.artwork.id} file={c.image.file} lib={lib} onClick={() => void choose(c)} title="これを選ぶ" needImage />
                     <span className="small-text">{c.artwork.title || "(題名なし)"}</span>
                     <span className="muted small-text">
                       {c.artwork.purpose && PURPOSE_LABEL[c.artwork.purpose]} {c.image.width}×{c.image.height}
@@ -237,7 +293,10 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
               </p>
             )}
             <div className="row">
-              <button className="small" onClick={() => setPicking(null)}>
+              <button className="small" disabled={loading} onClick={() => void pick(picking)}>
+                読み直す
+              </button>
+              <button className="small" onClick={close}>
                 閉じる
               </button>
             </div>
@@ -247,7 +306,11 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
       {zoom && (
         <div className="art-zoom" onClick={() => setZoom(null)}>
           <div className="art-zoom-body" onClick={(e) => e.stopPropagation()}>
-            <EurosThumb artworkId={zoom.artwork.id} file={zoom.image.file} onClick={() => setZoom(null)} />
+            {zoomed ? (
+              <EurosThumb artworkId={zoomed.artwork.id} file={zoomed.image.file} lib={lib} onClick={() => setZoom(null)} />
+            ) : (
+              <span className="error small-text">Euros に画像が見つかりません(消したか、ライブラリの場所が変わった)</span>
+            )}
             <div className="row">
               <button className="small" onClick={() => setZoom(null)}>
                 閉じる
