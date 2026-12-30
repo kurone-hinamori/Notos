@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { BookImages, Doc, EurosRef, Settings } from "../../types";
 import { artPlaces } from "../../lib/art";
 import { blockers, candidates, cautions, emptyBookImages, findImage, PURPOSE_LABEL, type Candidate, type EurosLibrary, type Slot } from "../../lib/euros";
@@ -10,24 +10,26 @@ import { Section } from "../ui";
 
 function EurosThumb(props: { artworkId: string; file: string; onClick?: () => void; title?: string }) {
   const [url, setUrl] = useState("");
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   useEffect(() => {
     let alive = true;
     let made = "";
+    setUrl("");
+    setFailed("");
     void eurosImage(props.artworkId, props.file)
       .then((bytes) => {
         made = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
         if (alive) setUrl(made);
       })
-      .catch(() => alive && setFailed(true));
+      .catch((e) => alive && setFailed(e instanceof Error ? e.message : String(e)));
     return () => {
       alive = false;
       if (made) URL.revokeObjectURL(made);
     };
   }, [props.artworkId, props.file]);
   return (
-    <button className="art-thumb" onClick={props.onClick} title={props.title}>
-      {url ? <img src={url} alt="" /> : <span className="muted small-text">{failed ? "読めません" : "読み込み中"}</span>}
+    <button className="art-thumb" onClick={props.onClick} title={failed || props.title}>
+      {url && !failed ? <img src={url} alt="" onError={() => setFailed("画像を表示できませんでした")} /> : <span className="muted small-text">{failed ? "読めません" : "読み込み中"}</span>}
     </button>
   );
 }
@@ -47,13 +49,30 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
   const places = artPlaces(doc);
   const author = doc.author || props.settings.author;
 
-  const reload = () => {
-    setError("");
+  // 続けて読んだとき、先に頼んだ古い結果で上書きしないための番号
+  const loadNo = useRef(0);
+  const reload = useCallback(() => {
+    const no = ++loadNo.current;
     eurosLibrary()
-      .then(setLib)
-      .catch((e) => setError(`Euros のライブラリを読めませんでした:${e instanceof Error ? e.message : String(e)}`));
+      .then((l) => {
+        if (no !== loadNo.current) return;
+        setLib(l);
+        setError("");
+      })
+      .catch((e) => no === loadNo.current && setError(`Euros のライブラリを読めませんでした:${e instanceof Error ? e.message : String(e)}`));
+  }, []);
+  // この画面を開いたまま Euros で描き直すと、前の一覧の画像はもうないことがある。Notos に戻ったときに読み直す
+  useEffect(() => {
+    reload();
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [reload]);
+
+  /** 選ぶ画面を開く(いつも今の一覧から選ぶように読み直す) */
+  const pick = (p: Picking) => {
+    reload();
+    setPicking(p);
   };
-  useEffect(reload, []);
 
   const edit = (m: (b: BookImages) => void) =>
     void props.update(doc.id, (d) => {
@@ -136,7 +155,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
         choice(chosen.cover, "cover", () => edit((b) => void delete b.cover))
       ) : (
         <div className="row">
-          <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "cover" })}>
+          <button className="small" disabled={!lib} onClick={() => pick({ slot: "cover" })}>
             表紙を選ぶ
           </button>
         </div>
@@ -145,7 +164,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
       <h4>カラー口絵・登場人物紹介・地図</h4>
       {chosen.front.map((ref, i) => choice(ref, "front", () => edit((b) => void b.front.splice(i, 1)), `${i + 1}枚目`))}
       <div className="row">
-        <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "front" })}>
+        <button className="small" disabled={!lib} onClick={() => pick({ slot: "front" })}>
           ＋ 追加
         </button>
       </div>
@@ -161,7 +180,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
               choice(head, "head", () => edit((b) => void delete b.heads[p.key]), "章扉")
             ) : (
               <div className="row">
-                <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "head", place: p.key })}>
+                <button className="small" disabled={!lib} onClick={() => pick({ slot: "head", place: p.key })}>
                   章扉を選ぶ
                 </button>
               </div>
@@ -186,7 +205,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
                   </option>
                 ))}
               </select>
-              <button className="small" disabled={!lib} onClick={() => setPicking({ slot: "scene", place: p.key, scene: at })}>
+              <button className="small" disabled={!lib} onClick={() => pick({ slot: "scene", place: p.key, scene: at })}>
                 ＋ 挿絵を追加
               </button>
             </div>
