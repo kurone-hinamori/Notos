@@ -45,6 +45,9 @@ function EurosThumb(props: { artworkId: string; file: string; lib: EurosLibrary 
 
 const sameRef = (a: EurosRef | undefined, b: EurosRef) => !!a && a.artworkId === b.artworkId && a.imageId === b.imageId;
 
+/** Notos に戻った知らせをまとめるために待つ時間(ミリ秒) */
+const BACK_WAIT = 200;
+
 type Picking = { slot: Slot; place?: string; scene?: number };
 
 export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: string, mutator: (draft: Doc) => void) => Promise<void> | void }) {
@@ -63,8 +66,12 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
 
   // 続けて読んだとき、先に頼んだ古い結果で上書きしないための番号
   const loadNo = useRef(0);
+  // Notos に戻ったときの読み直しの待ち
+  const backTimer = useRef<number | undefined>(undefined);
   /** 一覧を読み直す。読めなければ理由を出して null を返す */
   const reload = useCallback(async (): Promise<EurosLibrary | null> => {
+    // これから読むので、待っている読み直しはいらない
+    window.clearTimeout(backTimer.current);
     const no = ++loadNo.current;
     try {
       const l = await eurosLibrary();
@@ -79,33 +86,53 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
     }
   }, []);
   // この画面を開いたまま Euros で描き直すと、前の一覧の画像はもうないことがある。Notos に戻ったときに読み直す。
-  // 戻り方によって届く知らせが違うことがあるので、画面とウィンドウの両方で受ける
+  // 戻り方によって届く知らせが違うことがあるので、画面とウィンドウの両方で受け、
+  // 1回戻ったときに続けて届く知らせは、少し待って1回の読み直しにまとめる
   useEffect(() => {
+    let alive = true;
     void reload();
-    const back = () => void reload();
+    const back = () => {
+      if (!alive) return;
+      window.clearTimeout(backTimer.current);
+      backTimer.current = window.setTimeout(() => void reload(), BACK_WAIT);
+    };
     const shown = () => document.visibilityState === "visible" && back();
     window.addEventListener("focus", back);
     document.addEventListener("visibilitychange", shown);
     const unlisten = getCurrentWindow().onFocusChanged((e) => e.payload && back());
-    unlisten.catch(() => undefined);
+    unlisten.catch((e) => console.error("ウィンドウに戻った知らせを受け取れません", e));
     return () => {
+      alive = false;
+      window.clearTimeout(backTimer.current);
       window.removeEventListener("focus", back);
       document.removeEventListener("visibilitychange", shown);
-      void unlisten.then((stop) => stop()).catch(() => undefined);
+      // 登録の失敗は上で記録しているので、ここでは解除の失敗だけを記録する
+      void unlisten.then(
+        (stop) => Promise.resolve(stop()).catch((e) => console.error("ウィンドウに戻った知らせを解除できません", e)),
+        () => undefined,
+      );
     };
   }, [reload]);
 
   // いま開いている選ぶ画面。読み終わるのを待つ間に閉じたか、開き直したかを見分ける
   const open = useRef<Picking | null>(null);
-  const choosing = useRef(false);
+  // 選ぶ直前の確認をしている選ぶ画面。checking の間は「読み直す」を押せない
+  const choosing = useRef<Picking | null>(null);
+  const [checking, setChecking] = useState(false);
   useEffect(() => () => void (open.current = null), []);
   const close = () => {
     open.current = null;
+    choosing.current = null;
+    setChecking(false);
     setPicking(null);
   };
   /** 選ぶ画面を開く。読み直しが終わるまで候補を出さない */
-  const pick = async (p: Picking) => {
+  const pick = async (target: Picking) => {
+    // 同じ場所を読み直したときも、前の確認の続きと区別できるように、毎回新しく作る
+    const p = { ...target };
     open.current = p;
+    choosing.current = null;
+    setChecking(false);
     setNotice("");
     setLoading(true);
     setPicking(p);
@@ -120,14 +147,18 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
     });
 
   const choose = async (c: Candidate) => {
-    if (!picking || choosing.current) return;
-    choosing.current = true;
+    if (!picking || choosing.current === picking) return;
+    choosing.current = picking;
+    setChecking(true);
     setNotice("");
     // 候補を出したあとで Euros から消えていることがあるので、選ぶ直前にもう一度確かめる
     const now = await reload();
-    choosing.current = false;
     if (open.current !== picking) return;
+    choosing.current = null;
+    setChecking(false);
     if (!now) return setNotice("画像がまだあるかを確かめられなかったので、選びませんでした。「読み直す」を押してから選んでください。");
+    // ライブラリが見つからない理由は、一覧の代わりに出る
+    if (!now.found) return;
     if (!candidates(now.artworks, picking.slot, doc.id).some((x) => x.artwork.id === c.artwork.id && x.image.id === c.image.id))
       return setNotice("その画像は Euros で消されたか、使えなくなったので、選びませんでした。");
     const ref = { artworkId: c.artwork.id, imageId: c.image.id };
@@ -293,7 +324,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
               </p>
             )}
             <div className="row">
-              <button className="small" disabled={loading} onClick={() => void pick(picking)}>
+              <button className="small" disabled={loading || checking} onClick={() => void pick(picking)}>
                 読み直す
               </button>
               <button className="small" onClick={close}>
