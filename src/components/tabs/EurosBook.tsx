@@ -99,7 +99,8 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
     const shown = () => document.visibilityState === "visible" && back();
     window.addEventListener("focus", back);
     document.addEventListener("visibilitychange", shown);
-    const unlisten = getCurrentWindow().onFocusChanged((e) => e.payload && back());
+    // onFocusChanged は解除の失敗を返さないので、同じ知らせを直接受ける
+    const unlisten = getCurrentWindow().listen("tauri://focus", back);
     unlisten.catch((e) => console.error("ウィンドウに戻った知らせを受け取れません", e));
     return () => {
       alive = false;
@@ -108,7 +109,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
       document.removeEventListener("visibilitychange", shown);
       // 登録の失敗は上で記録しているので、ここでは解除の失敗だけを記録する
       void unlisten.then(
-        (stop) => Promise.resolve(stop()).catch((e) => console.error("ウィンドウに戻った知らせを解除できません", e)),
+        (stop) => Promise.resolve().then(stop).catch((e) => console.error("ウィンドウに戻った知らせを解除できません", e)),
         () => undefined,
       );
     };
@@ -157,8 +158,8 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
     choosing.current = null;
     setChecking(false);
     if (!now) return setNotice("画像がまだあるかを確かめられなかったので、選びませんでした。「読み直す」を押してから選んでください。");
-    // ライブラリが見つからない理由は、一覧の代わりに出る
-    if (!now.found) return;
+    // 今もライブラリが見つからない間は、その理由だけを出す(下の noticeShown)
+    if (!now.found) return setNotice("Euros のライブラリが見つからなかったので、選びませんでした。もう一度選んでください。");
     if (!candidates(now.artworks, picking.slot, doc.id).some((x) => x.artwork.id === c.artwork.id && x.image.id === c.image.id))
       return setNotice("その画像は Euros で消されたか、使えなくなったので、選びませんでした。");
     const ref = { artworkId: c.artwork.id, imageId: c.image.id };
@@ -214,6 +215,8 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
 
   // 一覧を読めない・ライブラリがない理由(選ぶ画面の中にも出す)
   const problem = error || (lib && !lib.found ? `Euros のライブラリが見つかりません(${lib.library})` : "");
+  // ライブラリが見つからないと出している間は、選ばなかった説明を重ねない。見つかるように戻ったら説明を出す
+  const noticeShown = !error && lib && !lib.found ? "" : notice;
   // 拡大表示も今の一覧から引き直す(開いている間に Euros で消されたら、そう出す)
   const zoomed = zoom && lib ? findImage(lib.artworks, zoom) : undefined;
   const list = picking && lib ? candidates(lib.artworks, picking.slot, doc.id) : [];
@@ -300,7 +303,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
         <div className="art-zoom" onClick={close}>
           <div className="art-zoom-body euros-pick" onClick={(e) => e.stopPropagation()}>
             <strong>{picking.slot === "cover" ? "表紙" : picking.slot === "front" ? "口絵など" : picking.slot === "head" ? "章扉" : "挿絵"}を選ぶ</strong>
-            {notice && <span className="error small-text">{notice}</span>}
+            {noticeShown && <span className="error small-text">{noticeShown}</span>}
             {!loading && problem && <span className="error small-text">{problem}</span>}
             {loading ? (
               <p className="muted small-text">Euros のライブラリを読んでいます…</p>
