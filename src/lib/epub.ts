@@ -41,8 +41,6 @@ function richInline(text: string): string {
     .join("");
 }
 
-const BLANK = '<p class="sb">&#160;</p>';
-
 /** 1つの XHTML にする中身。image は絵だけのページ */
 type Part = { image: boolean; html: string };
 
@@ -53,21 +51,22 @@ function paragraphs(body: string, images: { scene: number; file: string }[] = []
   let blank = false;
   let scene = 0;
   const flush = () => {
-    // 空行だけのページは作らない
-    if (out.some((x) => x !== BLANK)) parts.push({ image: false, html: out.join("\n") });
+    if (out.length) parts.push({ image: false, html: out.join("\n") });
     out = [];
   };
+  /** 絵を入れたら true */
   const imagesOf = (test: (s: number) => boolean) => {
     const list = images.filter((x) => test(x.scene));
     if (list.length) flush();
     parts.push(...list.map((x) => ({ image: true, html: imageTag(x.file) })));
+    return list.length > 0;
   };
   for (const line of body.split("\n")) {
     if (!line.trim()) {
       if (!blank && (out.length || parts.length)) {
-        imagesOf((s) => s === scene);
+        // 絵を入れたところはページが変わるので、場面の区切りの空行はいらない
+        if (!imagesOf((s) => s === scene)) out.push('<p class="sb">&#160;</p>');
         scene++;
-        out.push(BLANK);
       }
       blank = true;
       continue;
@@ -136,7 +135,8 @@ ul.toc { list-style: none; padding: 0; margin: 0; }
 .illust { page-break-before: always; page-break-after: always; text-align: center; text-indent: 0; margin: 0; }
 .illust img { width: auto; height: auto; max-width: 100%; max-height: 100%; }
 /* 絵だけのページ。縦書きでは幅が中身で決まり、絵の max-width: 100% が効かない(横長の絵の左が切れる)ので、html から順に幅を決める。
-   ビューアーが html や body に余白を足しても、その内側に収まる(画面の幅の vw だと余白の分だけはみ出す) */
+   ビューアーが html や body に余白を足しても、その内側に収まる(画面の幅の vw だと余白の分だけはみ出す)。
+   -moz-available は、縦書きの幅では auto と同じ扱いになり 100% を打ち消すので書かない */
 html.art, html.art body { box-sizing: border-box; width: 100%; width: -webkit-fill-available; width: stretch; }
 html.art .illust { width: 100%; }
 `;

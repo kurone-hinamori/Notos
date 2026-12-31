@@ -124,7 +124,8 @@ test("選んだ Euros の画像が EPUB に入る(表紙・口絵・章扉・挿
   }
   const [first, second] = [await read("chapter1-2"), await read("chapter1-4")];
   assert.ok(first.indexOf("chapter-head") > 0 && first.indexOf("chapter-head") < first.indexOf("一つ目"));
-  assert.ok(second.includes("二つ目") && !second.includes("chapter-head"));
+  // 絵の後のページは、場面の区切りの空行で始めない
+  assert.ok(second.includes("<body>\n<p>二つ目。</p>\n</body>"));
   for (const page of [first, second]) assert.ok(!page.includes("<img") && !page.includes('class="art"'));
   // 目次には章を1回だけ出し、章の最初のページを開く
   assert.deepEqual([...(await read("nav")).matchAll(/href="(chapter[^"]+)"/g)].map((m) => m[1]), ["chapter1.xhtml"]);
@@ -133,6 +134,69 @@ test("選んだ Euros の画像が EPUB に入る(表紙・口絵・章扉・挿
   assert.match(css, /\.illust img \{ width: auto; height: auto; max-width: 100%; max-height: 100%; \}/);
   assert.match(css, /html\.art, html\.art body \{ box-sizing: border-box; width: 100%;/);
   assert.match(css, /html\.art \.illust \{ width: 100%; \}/);
+});
+
+test("絵でページを分けても、目次・manifest・spine がそろう", async () => {
+  const { buildEpub } = await import("../src/lib/epub.ts");
+  const { default: JSZip } = await import("jszip");
+  const chapters = [
+    { key: "ch0", heading: "第1章", body: "一つ目。\n\n二つ目。\n\n\n三つ目。" },
+    { key: "ch1", heading: "第2章", body: "" },
+    { key: "ch2", heading: "第3章", body: "" },
+    { key: "ch3", heading: "第4章", body: "本文。" },
+  ];
+  const art = {
+    cover: "c",
+    front: ["f1", "f2"],
+    heads: { ch0: "h0", ch1: "h1" },
+    // ch0 は同じ場面に2枚続く。ch1・ch2 は本文がない
+    scenes: { ch0: [{ scene: 0, file: "a" }, { scene: 0, file: "b" }], ch1: [{ scene: 0, file: "d" }], ch2: [{ scene: 0, file: "e" }] },
+  };
+  const book = { title: "題", tagline: "", author: "", synopsis: "", chapters, appendix: [{ title: "設定資料", html: "<p>資料</p>" }] };
+  const zip = await JSZip.loadAsync(await buildEpub(book, art, async () => new Uint8Array([0xff])));
+  const read = (name: string) => zip.file(`OEBPS/${name}`)!.async("string");
+  const all = (text: string, re: RegExp) => [...text.matchAll(re)].map((m) => m.slice(1));
+  const bodyOf = async (name: string) => (await read(name)).match(/<body>\n([\s\S]*)\n<\/body>/)![1].trim();
+  const image = (file: string) => `<div class="illust"><img src="images/${file}.jpg" alt=""/></div>`;
+  const heading = (text: string) => `<h1 class="chapter-head">${text}</h1>`;
+
+  // 章ごとのページの中身。絵のない場面の区切りだけに空行が残る
+  const want: [string, string][] = [
+    ["chapter1.xhtml", image("h0")],
+    ["chapter1-2.xhtml", `${heading("第1章")}\n<p>一つ目。</p>`],
+    ["chapter1-3.xhtml", image("a")],
+    ["chapter1-4.xhtml", image("b")],
+    ["chapter1-5.xhtml", '<p>二つ目。</p>\n<p class="sb">&#160;</p>\n<p>三つ目。</p>'],
+    ["chapter2.xhtml", image("h1")],
+    ["chapter2-2.xhtml", heading("第2章")],
+    ["chapter2-3.xhtml", image("d")],
+    ["chapter3.xhtml", heading("第3章")],
+    ["chapter3-2.xhtml", image("e")],
+    ["chapter4.xhtml", `${heading("第4章")}\n<p>本文。</p>`],
+  ];
+  for (const [name, html] of want) assert.equal(await bodyOf(name), html, name);
+
+  const opf = await read("content.opf");
+  const items = all(opf, /<item id="([^"]+)" href="([^"]+)"/g);
+  const ids = items.map(([id]) => id);
+  assert.equal(new Set(ids).size, ids.length, "id は重ならない");
+  // manifest と実際のファイルは1対1
+  const files = Object.values(zip.files).filter((f) => !f.dir && f.name.startsWith("OEBPS/") && f.name !== "OEBPS/content.opf").map((f) => f.name.slice("OEBPS/".length));
+  assert.deepEqual(items.map(([, href]) => href).sort(), files.sort());
+  // 目次のファイルのほかの XHTML は、spine に1回ずつ出る
+  const spine = all(opf, /<itemref idref="([^"]+)"/g).map(([id]) => id);
+  const pages = items.filter(([id, href]) => href.endsWith(".xhtml") && id !== "nav");
+  assert.deepEqual([...spine].sort(), pages.map(([id]) => id).sort());
+  const order = spine.map((id) => items.find((x) => x[0] === id)![1]);
+  assert.deepEqual(order.filter((f) => f.startsWith("chapter")), want.map(([name]) => name));
+
+  // nav.xhtml と toc.ncx は同じ順に同じ場所を指し、章は最初のページを1回だけ出す
+  const nav = all(await read("nav.xhtml"), /<li><a href="([^"]+)">([^<]*)<\/a><\/li>/g);
+  const ncx = all(await read("toc.ncx"), /<text>([^<]*)<\/text><\/navLabel><content src="([^"]+)"/g).map(([title, file]) => [file, title]);
+  assert.deepEqual(nav, ncx);
+  assert.deepEqual(nav, [["chapter1.xhtml", "第1章"], ["chapter2.xhtml", "第2章"], ["chapter3.xhtml", "第3章"], ["chapter4.xhtml", "第4章"], ["bible1.xhtml", "設定資料"]]);
+  const at = nav.map(([file]) => order.indexOf(file));
+  assert.deepEqual(at, [...at].sort((a, b) => a - b), "目次は本の順");
 });
 
 test("挿絵のない章は1つのページのまま。末尾の挿絵の後に空のページを作らない", async () => {
