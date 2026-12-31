@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Doc } from "../../types";
 import { bookArtOf, exportArtImage } from "../../lib/art";
-import { buildEpub, type Book } from "../../lib/epub";
+import { buildEpub, requireTitle, type Book } from "../../lib/epub";
 import { hasBookImages } from "../../lib/euros";
 import { eurosBookArt } from "../../lib/eurosBook";
 import { saveFile } from "../../lib/platform";
@@ -10,6 +10,8 @@ import { Field, Section } from "../ui";
 /** 縦書き EPUB の出力画面(長編・短編集で共用)。 */
 export function ExportTab(props: {
   title: string;
+  /** 題名を入力する場所(題名が空のときに案内する) */
+  titlePlace: string;
   /** この本に設定した著者名(空なら defaultAuthor を使う) */
   author: string;
   defaultAuthor: string;
@@ -29,6 +31,8 @@ export function ExportTab(props: {
     setMessage("");
     setBusy(true);
     try {
+      // 保存先を選ぶ前に止める(すでにあるファイルを選んでも、書き換えないように)
+      requireTitle(props.title, props.titlePlace);
       const safe = props.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "notos";
       const author = props.author || props.defaultAuthor;
       const items = props.doc.art?.items ?? [];

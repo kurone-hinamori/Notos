@@ -86,6 +86,7 @@ export function StoryDetail(props: {
       {tab === "export" && (
         <ExportTab
           title={story.title}
+          titlePlace="「概要」タブの「タイトル」"
           author={story.author}
           defaultAuthor={props.settings.author}
           onAuthor={(v) => mutate((s) => void (s.author = v))}

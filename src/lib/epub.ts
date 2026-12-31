@@ -239,8 +239,15 @@ export function anthologyBook(a: Anthology, author: string, includeBible: boolea
   };
 }
 
+/** 題名が空(空白だけも含む)なら、EPUB の書き出しを止める。place は題名を入力する場所 */
+export function requireTitle(title: string, place: string): void {
+  if (!esc(title).trim()) throw new Error(`題名が空のため、EPUB を書き出しませんでした。${place}に題名を入力してから、もう一度出力してください。`);
+}
+
 /** art を渡すと、load で読み込んだ JPEG を本に入れる */
 export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file: string) => Promise<Uint8Array>): Promise<Uint8Array> {
+  // 題名が空の EPUB は決まりに反する。画面では保存先を選ぶ前に、入力する場所を添えて止める
+  requireTitle(book.title, "「タイトル」の欄");
   const zip = new JSZip();
   zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
   zip.file(
