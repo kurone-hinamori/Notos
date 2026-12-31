@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: windows-latest
@@ -47,6 +50,18 @@ jobs:
           curl -fsSL --retry 3 -o epubcheck.zip "https://github.com/w3c/epubcheck/releases/download/v$EPUBCHECK_VERSION/epubcheck-$EPUBCHECK_VERSION.zip"
           echo "$EPUBCHECK_SHA256  epubcheck.zip" | sha256sum --check --strict
           unzip -q epubcheck.zip -d epubcheck
+      # 一部の本が作られていないのに成功しないように、できた本の名前を確かめる。本を足したら、ここにも足す
+      - name: Check the list of sample books
+        working-directory: ${{ runner.temp }}/epub
+        run: |
+          diff - <(ls) <<'EOF'
+          anthology-no-art.epub
+          kakuyomu-art.epub
+          novel-bare.epub
+          novel-euros-art.epub
+          novel-no-art.epub
+          novel-own-art.epub
+          EOF
       # 警告でも失敗にする(--failonwarnings)。1冊で失敗しても、残りの本も検査してから失敗にする
       - name: Run EPUBCheck
         working-directory: ${{ runner.temp }}

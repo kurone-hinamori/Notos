@@ -1,10 +1,10 @@
 import { useState } from "react";
 import type { Doc } from "../../types";
 import { bookArtOf, exportArtImage } from "../../lib/art";
-import { buildEpub, requireTitle, type Book } from "../../lib/epub";
+import { buildEpub, type Book } from "../../lib/epub";
 import { hasBookImages } from "../../lib/euros";
 import { eurosBookArt } from "../../lib/eurosBook";
-import { saveFile } from "../../lib/platform";
+import { saveEpub } from "../../lib/saveEpub";
 import { Field, Section } from "../ui";
 
 /** 縦書き EPUB の出力画面(長編・短編集で共用)。 */
@@ -31,21 +31,19 @@ export function ExportTab(props: {
     setMessage("");
     setBusy(true);
     try {
-      // 保存先を選ぶ前に止める(すでにあるファイルを選んでも、書き換えないように)
-      requireTitle(props.title, props.titlePlace);
-      const safe = props.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "notos";
-      const author = props.author || props.defaultAuthor;
-      const items = props.doc.art?.items ?? [];
-      // Euros の画像を選んでいれば、それだけを使う(前に Notos で作った画像は使わない)
-      const euros = hasBookImages(props.doc.bookImages) ? await eurosBookArt(props.doc, props.title, author) : null;
-      if (euros?.cautions.length && !window.confirm(`次の点を確かめてから出力してください。このまま出力しますか?\n\n${euros.cautions.join("\n")}`)) return;
-      const saved = await saveFile(`${safe}.epub`, { name: "EPUB", extensions: ["epub"] }, () =>
-        euros
-          ? buildEpub(props.makeBook(author, includeBible), euros.art, euros.load)
-          : buildEpub(props.makeBook(author, includeBible), bookArtOf(props.doc.art), (file) =>
-              exportArtImage(props.doc, items.find((i) => i.images.some((x) => x.file === file)), file, author),
-            ),
-      );
+      const saved = await saveEpub(props.title, props.titlePlace, async () => {
+        const author = props.author || props.defaultAuthor;
+        const items = props.doc.art?.items ?? [];
+        // Euros の画像を選んでいれば、それだけを使う(前に Notos で作った画像は使わない)
+        const euros = hasBookImages(props.doc.bookImages) ? await eurosBookArt(props.doc, props.title, author) : null;
+        if (euros?.cautions.length && !window.confirm(`次の点を確かめてから出力してください。このまま出力しますか?\n\n${euros.cautions.join("\n")}`)) return null;
+        return () =>
+          euros
+            ? buildEpub(props.makeBook(author, includeBible), euros.art, euros.load)
+            : buildEpub(props.makeBook(author, includeBible), bookArtOf(props.doc.art), (file) =>
+                exportArtImage(props.doc, items.find((i) => i.images.some((x) => x.file === file)), file, author),
+              );
+      });
       if (saved) setMessage(saved);
     } catch (e) {
       setMessage(`出力に失敗しました:${e instanceof Error ? e.message : String(e)}`);

@@ -21,8 +21,11 @@ const imageTag = (file: string) => `<div class="illust"><img src="images/${file}
 /** XML に書けない文字(制御文字など)。1つでもあると、そのページが開けなくなる */
 const NOT_XML = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu;
 
+/** 本に出せる文字だけにする。空かどうかは、これを通してから確かめる */
+export const printable = (s: string) => s.replace(NOT_XML, "");
+
 const esc = (s: string) =>
-  s.replace(NOT_XML, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  printable(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** 縦書き用に、2桁の半角数字と「!!」「!?」を縦中横にする。 */
 function inline(text: string): string {
@@ -241,7 +244,7 @@ export function anthologyBook(a: Anthology, author: string, includeBible: boolea
 
 /** 題名が空(空白だけも含む)なら、EPUB の書き出しを止める。place は題名を入力する場所 */
 export function requireTitle(title: string, place: string): void {
-  if (!esc(title).trim()) throw new Error(`題名が空のため、EPUB を書き出しませんでした。${place}に題名を入力してから、もう一度出力してください。`);
+  if (!printable(title).trim()) throw new Error(`題名が空のため、EPUB を書き出しませんでした。${place}に題名を入力してから、もう一度出力してください。`);
 }
 
 /** art を渡すと、load で読み込んだ JPEG を本に入れる */
@@ -260,7 +263,7 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
 
   type Page = { id: string; file: string; title: string; nav: boolean; html: string };
   const pages: Page[] = [];
-  const author = book.author.trim() || "Notos";
+  const author = printable(book.author).trim() || "Notos";
 
   if (art.cover) {
     pages.push({ id: "coverpage", file: "cover.xhtml", title: "表紙", nav: false, html: imagePage("表紙", imageTag(art.cover)) });
