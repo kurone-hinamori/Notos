@@ -25,3 +25,41 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: cargo check --manifest-path src-tauri/Cargo.toml
+
+  # 本の書き出し(buildEpub)で作った試験用の EPUB を、公式の EPUBCheck で検査する。
+  # Java は ubuntu-latest に入っているものを使う
+  epubcheck:
+    runs-on: ubuntu-latest
+    env:
+      EPUBCHECK_VERSION: 5.4.0
+      EPUBCHECK_SHA256: 33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run epub:samples -- "$RUNNER_TEMP/epub"
+      - name: Download EPUBCheck
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o epubcheck.zip "https://github.com/w3c/epubcheck/releases/download/v$EPUBCHECK_VERSION/epubcheck-$EPUBCHECK_VERSION.zip"
+          echo "$EPUBCHECK_SHA256  epubcheck.zip" | sha256sum --check --strict
+          unzip -q epubcheck.zip -d epubcheck
+      # 警告でも失敗にする(--failonwarnings)。1冊で失敗しても、残りの本も検査してから失敗にする
+      - name: Run EPUBCheck
+        working-directory: ${{ runner.temp }}
+        run: |
+          failed=0
+          for book in epub/*.epub; do
+            echo "::group::$book"
+            code=0
+            java -jar "epubcheck/epubcheck-$EPUBCHECK_VERSION/epubcheck.jar" --failonwarnings "$book" || code=$?
+            echo "::endgroup::"
+            if [ "$code" -ne 0 ]; then
+              echo "::error::EPUBCheck: $book (exit $code)"
+              failed=1
+            fi
+          done
+          exit "$failed"
