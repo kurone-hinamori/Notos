@@ -113,7 +113,8 @@ h3 { font-size: 1em; font-weight: bold; margin: 0 1em 0 0; text-indent: 0; }
 .bible p { text-indent: 0; margin-left: 0.4em; }
 ul.toc { list-style: none; padding: 0; margin: 0; }
 .illust { page-break-before: always; page-break-after: always; text-align: center; text-indent: 0; margin: 0; }
-.illust img { max-width: 100%; max-height: 100%; }
+/* 縦書きでは .illust の幅が中身で決まるので、幅の 100% は効かない。横長の絵が切れないよう、画面の幅(vw)でも抑える(vw を読めないビューアーでは 100% のまま) */
+.illust img { max-width: 100%; max-width: 100vw; max-height: 100%; }
 `;
 
 function bibleSections(b: Bible): { title: string; html: string }[] {

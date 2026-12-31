@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blockers, bookArtOfEuros, candidates, cautions, chosenRefs, findImage, hasBookImages, usable, type EurosArtImage, type EurosArtwork } from "../src/lib/euros.ts";
+import { blockers, bookArtOfEuros, candidates, cautions, chosenRefs, findImage, hasBookImages, isSpread, usable, type EurosArtImage, type EurosArtwork } from "../src/lib/euros.ts";
 
 const ok = { ok: true, reasons: [] };
 const img = (id: string, more: Partial<EurosArtImage> = {}): EurosArtImage => ({ id, file: `sheets/${id}.png`, width: 1600, height: 2560, createdAt: `2026-12-2${id.length}`, commercial: ok, ...more });
@@ -54,6 +54,24 @@ test("表紙の題名・著者名は、頼んだ文字の記録を空白と改�
   assert.deepEqual(cautions({ artwork: artworks[2], image: img("f") }, "scene", "宮廷の騎士", ""), []);
 });
 
+test("見開きの口絵は、横長でないとき・小さいときに知らせる", () => {
+  const front = (more: Partial<EurosArtImage>) => ({ artwork: { id: "f1", purpose: "frontispiece" as const }, image: img("a", more) });
+  const notes = (more: Partial<EurosArtImage>) => cautions(front(more), "front", "題", "著者");
+  assert.deepEqual(notes({ spread: true, width: 2400, height: 1920 }), []);
+  assert.match(notes({ spread: true, width: 1200, height: 1920 }).join(), /^見開きの絵なのに横長ではありません\(1200×1920\)$/);
+  assert.match(notes({ spread: true, width: 2400, height: 2400 }).join(), /横長ではありません/);
+  assert.match(notes({ spread: true, width: 1200, height: 960 }).join(), /^見開きの絵としては小さめです\(1200×960。目安は 2400×1920\)$/);
+  // spread のない画像・false の画像は、大きさによらず今までどおり
+  assert.deepEqual(notes({ width: 1200, height: 1920 }), []);
+  assert.deepEqual(notes({ width: 600, height: 480 }), []);
+  assert.deepEqual(notes({ spread: false, width: 600, height: 480 }), []);
+  assert.equal(isSpread(img("a", { spread: true })), true);
+  assert.equal(isSpread(img("a")), false);
+  // 見開きも口絵の候補に出る
+  const c = front({ spread: true, width: 2400, height: 1920 });
+  assert.deepEqual(candidates([{ ...c.artwork, images: [c.image] }], "front", "s1").map((x) => x.image.spread), [true]);
+});
+
 test("EPUB の形にする。挿絵だけ白黒", () => {
   const b = {
     cover: { artworkId: "c2", imageId: "d" },
@@ -89,4 +107,7 @@ test("選んだ Euros の画像が EPUB に入る(表紙・口絵・章扉・挿
   const ch = await zip.file("OEBPS/chapter1.xhtml")!.async("string");
   assert.ok(ch.indexOf("e-w1-h.jpg") < ch.indexOf("chapter-head"), "章扉は見出しの前");
   assert.ok(ch.indexOf("一つ目") < ch.indexOf("e-w1-s-g.jpg") && ch.indexOf("e-w1-s-g.jpg") < ch.indexOf("二つ目"), "挿絵は1つ目の場面のあと");
+  // 縦書きでは幅の 100% が効かないので、画面の幅でも抑える(横長の絵が切れないように)
+  const css = await zip.file("OEBPS/style.css")!.async("string");
+  assert.match(css, /\.illust img \{ max-width: 100%; max-width: 100vw; max-height: 100%; \}/);
 });
