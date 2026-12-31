@@ -61,12 +61,21 @@ test("見開きの口絵は、横長でないとき・小さいときに知ら�
   assert.match(notes({ spread: true, width: 1200, height: 1920 }).join(), /^見開きの絵なのに横長ではありません\(1200×1920\)$/);
   assert.match(notes({ spread: true, width: 2400, height: 2400 }).join(), /横長ではありません/);
   assert.match(notes({ spread: true, width: 1200, height: 960 }).join(), /^見開きの絵としては小さめです\(1200×960。目安は 2400×1920\)$/);
+  // 片方の辺だけが足りないときも知らせる
+  assert.match(notes({ spread: true, width: 2400, height: 1800 }).join(), /^見開きの絵としては小さめです\(2400×1800。/);
+  assert.match(notes({ spread: true, width: 2000, height: 1920 }).join(), /^見開きの絵としては小さめです\(2000×1920。/);
   // spread のない画像・false の画像は、大きさによらず今までどおり
   assert.deepEqual(notes({ width: 1200, height: 1920 }), []);
   assert.deepEqual(notes({ width: 600, height: 480 }), []);
   assert.deepEqual(notes({ spread: false, width: 600, height: 480 }), []);
   assert.equal(isSpread(img("a", { spread: true })), true);
   assert.equal(isSpread(img("a")), false);
+  // artwork.json の値はそのまま届くので、true 以外は見開きと扱わない
+  for (const value of ["true", "false", 1, 0, null, {}, []]) {
+    const more = { spread: value as unknown as boolean, width: 600, height: 480 };
+    assert.equal(isSpread(img("a", more)), false, JSON.stringify(value));
+    assert.deepEqual(notes(more), [], JSON.stringify(value));
+  }
   // 見開きも口絵の候補に出る
   const c = front({ spread: true, width: 2400, height: 1920 });
   assert.deepEqual(candidates([{ ...c.artwork, images: [c.image] }], "front", "s1").map((x) => x.image.spread), [true]);
@@ -104,10 +113,43 @@ test("選んだ Euros の画像が EPUB に入る(表紙・口絵・章扉・挿
   assert.deepEqual(loaded.sort(), ["e-w1-c:false", "e-w1-f:false", "e-w1-h:false", "e-w1-s-g:true"]);
   const opf = await zip.file("OEBPS/content.opf")!.async("string");
   assert.match(opf, /id="img-e-w1-c" href="images\/e-w1-c.jpg" media-type="image\/jpeg" properties="cover-image"/);
-  const ch = await zip.file("OEBPS/chapter1.xhtml")!.async("string");
-  assert.ok(ch.indexOf("e-w1-h.jpg") < ch.indexOf("chapter-head"), "章扉は見出しの前");
-  assert.ok(ch.indexOf("一つ目") < ch.indexOf("e-w1-s-g.jpg") && ch.indexOf("e-w1-s-g.jpg") < ch.indexOf("二つ目"), "挿絵は1つ目の場面のあと");
-  // 縦書きでは幅の 100% が効かないので、画面の幅でも抑える(横長の絵が切れないように)
+  const read = (name: string) => zip.file(`OEBPS/${name}.xhtml`)!.async("string");
+  // 絵は絵だけのページ(html.art)にする。章扉は見出しの前、挿絵は1つ目の場面のあと
+  const spine = [...opf.matchAll(/<itemref idref="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(spine, ["coverpage", "titlepage", "front1", "chapter1", "chapter1-2", "chapter1-3", "chapter1-4", "colophon"]);
+  for (const [name, file] of [["cover", "e-w1-c"], ["front1", "e-w1-f"], ["chapter1", "e-w1-h"], ["chapter1-3", "e-w1-s-g"]]) {
+    const page = await read(name);
+    assert.match(page, /<html [^>]*class="art"/, name);
+    assert.ok(page.includes(`<body>\n<div class="illust"><img src="images/${file}.jpg" alt=""/></div>\n</body>`), name);
+  }
+  const [first, second] = [await read("chapter1-2"), await read("chapter1-4")];
+  assert.ok(first.indexOf("chapter-head") > 0 && first.indexOf("chapter-head") < first.indexOf("一つ目"));
+  assert.ok(second.includes("二つ目") && !second.includes("chapter-head"));
+  for (const page of [first, second]) assert.ok(!page.includes("<img") && !page.includes('class="art"'));
+  // 目次には章を1回だけ出し、章の最初のページを開く
+  assert.deepEqual([...(await read("nav")).matchAll(/href="(chapter[^"]+)"/g)].map((m) => m[1]), ["chapter1.xhtml"]);
+  // 縦書きでは幅が中身で決まるので、絵のページは html から順に幅を決める(横長の絵が切れないように)
   const css = await zip.file("OEBPS/style.css")!.async("string");
-  assert.match(css, /\.illust img \{ max-width: 100%; max-width: 100vw; max-height: 100%; \}/);
+  assert.match(css, /\.illust img \{ width: auto; height: auto; max-width: 100%; max-height: 100%; \}/);
+  assert.match(css, /html\.art, html\.art body \{ box-sizing: border-box; width: 100%;/);
+  assert.match(css, /html\.art \.illust \{ width: 100%; \}/);
+});
+
+test("挿絵のない章は1つのページのまま。末尾の挿絵の後に空のページを作らない", async () => {
+  const { buildEpub } = await import("../src/lib/epub.ts");
+  const { default: JSZip } = await import("jszip");
+  const chapters = [
+    { key: "ch0", heading: "第1章", body: "一つ目。\n\n二つ目。" },
+    { key: "ch1", heading: "第2章", body: "本文。\n\n" },
+    { key: "ch2", heading: "第3章", body: "" },
+  ];
+  // ch1 の2枚目は、もうない場面の挿絵(最後に残す)
+  const art = { front: [], heads: {}, scenes: { ch1: [{ scene: 0, file: "a" }, { scene: 5, file: "b" }] } };
+  const zip = await JSZip.loadAsync(await buildEpub({ title: "題", tagline: "", author: "", synopsis: "", chapters, appendix: [] }, art, async () => new Uint8Array([0xff])));
+  const pages = Object.keys(zip.files).filter((f) => /chapter/.test(f)).map((f) => f.replace("OEBPS/", ""));
+  assert.deepEqual(pages, ["chapter1.xhtml", "chapter2.xhtml", "chapter2-2.xhtml", "chapter2-3.xhtml", "chapter3.xhtml"]);
+  const one = await zip.file("OEBPS/chapter1.xhtml")!.async("string");
+  assert.ok(one.includes('<h1 class="chapter-head">第1章</h1>\n<p>一つ目。</p>\n<p class="sb">&#160;</p>\n<p>二つ目。</p>'));
+  assert.ok((await zip.file("OEBPS/chapter2-3.xhtml")!.async("string")).includes("images/b.jpg"));
+  assert.ok((await zip.file("OEBPS/chapter3.xhtml")!.async("string")).includes("第3章</h1>"));
 });
