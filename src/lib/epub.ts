@@ -136,7 +136,7 @@ ul.toc { list-style: none; padding: 0; margin: 0; }
 .illust img { width: auto; height: auto; max-width: 100%; max-height: 100%; }
 /* 絵だけのページ。縦書きでは幅が中身で決まり、絵の max-width: 100% が効かない(横長の絵の左が切れる)ので、html から順に幅を決める。
    ビューアーが html や body に余白を足しても、その内側に収まる(画面の幅の vw だと余白の分だけはみ出す)。
-   -moz-available は、縦書きの幅では auto と同じ扱いになり 100% を打ち消すので書かない */
+   -moz-available は、縦書きの幅では auto と同じ扱いになり 100% を打ち消すおそれがあるため書かない(Firefox では未確認) */
 html.art, html.art body { box-sizing: border-box; width: 100%; width: -webkit-fill-available; width: stretch; }
 html.art .illust { width: 100%; }
 `;
