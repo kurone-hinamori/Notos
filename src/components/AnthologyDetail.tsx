@@ -442,6 +442,7 @@ export function AnthologyDetail(props: {
       {tab === "export" && (
         <ExportTab
           title={a.title}
+          titlePlace={isKakuyomu(a) ? "「連載の情報」タブの「連載の名前(作品名)」" : "「短編集の情報」タブの「タイトル」"}
           author={a.author}
           defaultAuthor={props.settings.author}
           onAuthor={(v) => mutate((d) => void (d.author = v))}

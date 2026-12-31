@@ -18,8 +18,14 @@ export interface Book {
 const NO_ART: BookArt = { front: [], heads: {}, scenes: {} };
 const imageTag = (file: string) => `<div class="illust"><img src="images/${file}.jpg" alt=""/></div>`;
 
+/** XML に書けない文字(制御文字など)。1つでもあると、そのページが開けなくなる */
+const NOT_XML = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu;
+
+/** 本に出せる文字だけにする。空かどうかは、これを通してから確かめる */
+export const printable = (s: string) => s.replace(NOT_XML, "");
+
 const esc = (s: string) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  printable(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** 縦書き用に、2桁の半角数字と「!!」「!?」を縦中横にする。 */
 function inline(text: string): string {
@@ -236,8 +242,15 @@ export function anthologyBook(a: Anthology, author: string, includeBible: boolea
   };
 }
 
+/** 題名が空(空白だけも含む)なら、EPUB の書き出しを止める。place は題名を入力する場所 */
+export function requireTitle(title: string, place: string): void {
+  if (!printable(title).trim()) throw new Error(`題名が空のため、EPUB を書き出しませんでした。${place}に題名を入力してから、もう一度出力してください。`);
+}
+
 /** art を渡すと、load で読み込んだ JPEG を本に入れる */
 export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file: string) => Promise<Uint8Array>): Promise<Uint8Array> {
+  // 題名が空の EPUB は決まりに反する。画面では保存先を選ぶ前に、入力する場所を添えて止める
+  requireTitle(book.title, "「タイトル」の欄");
   const zip = new JSZip();
   zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
   zip.file(
@@ -250,7 +263,7 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
 
   type Page = { id: string; file: string; title: string; nav: boolean; html: string };
   const pages: Page[] = [];
-  const author = book.author.trim() || "Notos";
+  const author = printable(book.author).trim() || "Notos";
 
   if (art.cover) {
     pages.push({ id: "coverpage", file: "cover.xhtml", title: "表紙", nav: false, html: imagePage("表紙", imageTag(art.cover)) });
@@ -327,6 +340,8 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
     ),
   });
 
+  // 空の dc:description は EPUB の決まりに反するので、あらすじがなければ書かない
+  const synopsis = esc(book.synopsis).trim();
   const bookId = `urn:uuid:${crypto.randomUUID()}`;
   const manifest = pages
     .map((p) => `<item id="${p.id}" href="${p.file}" media-type="application/xhtml+xml"/>`)
@@ -341,8 +356,7 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
     <dc:identifier id="bookid">${bookId}</dc:identifier>
     <dc:title>${esc(book.title)}</dc:title>
     <dc:creator>${esc(author)}</dc:creator>
-    <dc:language>ja</dc:language>
-    <dc:description>${esc(book.synopsis)}</dc:description>
+    <dc:language>ja</dc:language>${synopsis ? `\n    <dc:description>${synopsis}</dc:description>` : ""}
     <meta property="dcterms:modified">${modified}</meta>${art.cover ? `\n    <meta name="cover" content="img-${art.cover}"/>` : ""}
   </metadata>
   <manifest>

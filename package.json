@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "node --import ./tests/support/setup.mjs --test \"tests/*.test.ts\"",
+    "epub:samples": "node --import ./tests/support/setup.mjs tests/epub/samples.ts",
     "tauri": "tauri"
   },
   "dependencies": {
