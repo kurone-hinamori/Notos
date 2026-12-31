@@ -41,17 +41,32 @@ function richInline(text: string): string {
     .join("");
 }
 
-function paragraphs(body: string, images: { scene: number; file: string }[] = []): string {
-  const out: string[] = [];
+/** 1つの XHTML にする中身。image は絵だけのページ */
+type Part = { image: boolean; html: string };
+
+/** 本文を段落にする。挿絵は絵だけのページにするので、そこで本文を分ける */
+function paragraphs(body: string, images: { scene: number; file: string }[] = []): Part[] {
+  const parts: Part[] = [];
+  let out: string[] = [];
   let blank = false;
   let scene = 0;
-  const imagesOf = (test: (s: number) => boolean) => out.push(...images.filter((x) => test(x.scene)).map((x) => imageTag(x.file)));
+  const flush = () => {
+    if (out.length) parts.push({ image: false, html: out.join("\n") });
+    out = [];
+  };
+  /** 絵を入れたら true */
+  const imagesOf = (test: (s: number) => boolean) => {
+    const list = images.filter((x) => test(x.scene));
+    if (list.length) flush();
+    parts.push(...list.map((x) => ({ image: true, html: imageTag(x.file) })));
+    return list.length > 0;
+  };
   for (const line of body.split("\n")) {
     if (!line.trim()) {
-      if (!blank && out.length) {
-        imagesOf((s) => s === scene);
+      if (!blank && (out.length || parts.length)) {
+        // 絵を入れたところはページが変わるので、場面の区切りの空行はいらない
+        if (!imagesOf((s) => s === scene)) out.push('<p class="sb">&#160;</p>');
         scene++;
-        out.push('<p class="sb">&#160;</p>');
       }
       blank = true;
       continue;
@@ -62,21 +77,26 @@ function paragraphs(body: string, images: { scene: number; file: string }[] = []
   }
   // 本文を書き直して場面が減った場合も、絵は最後に残す
   imagesOf((s) => s >= scene);
-  return out.join("\n");
+  flush();
+  return parts;
 }
 
+/** cls は html に付ける */
 const xhtml = (title: string, body: string, cls = "") => `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ja" lang="ja">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ja" lang="ja"${cls ? ` class="${cls}"` : ""}>
 <head>
 <meta charset="UTF-8"/>
 <title>${esc(title)}</title>
 <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
-<body${cls ? ` class="${cls}"` : ""}>
+<body>
 ${body}
 </body>
 </html>`;
+
+/** 絵だけのページ */
+const imagePage = (title: string, html: string) => xhtml(title, html, "art");
 
 const CSS = `@charset "UTF-8";
 html {
@@ -113,7 +133,12 @@ h3 { font-size: 1em; font-weight: bold; margin: 0 1em 0 0; text-indent: 0; }
 .bible p { text-indent: 0; margin-left: 0.4em; }
 ul.toc { list-style: none; padding: 0; margin: 0; }
 .illust { page-break-before: always; page-break-after: always; text-align: center; text-indent: 0; margin: 0; }
-.illust img { max-width: 100%; max-height: 100%; }
+.illust img { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+/* 絵だけのページ。縦書きでは幅が中身で決まり、絵の max-width: 100% が効かない(横長の絵の左が切れる)ので、html から順に幅を決める。
+   ビューアーが html や body に余白を足しても、その内側に収まる(画面の幅の vw だと余白の分だけはみ出す)。
+   -moz-available は、縦書きの幅では auto と同じ扱いになり 100% を打ち消すおそれがあるため書かない(Firefox では未確認) */
+html.art, html.art body { box-sizing: border-box; width: 100%; width: -webkit-fill-available; width: stretch; }
+html.art .illust { width: 100%; }
 `;
 
 function bibleSections(b: Bible): { title: string; html: string }[] {
@@ -228,7 +253,7 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
   const author = book.author.trim() || "Notos";
 
   if (art.cover) {
-    pages.push({ id: "coverpage", file: "cover.xhtml", title: "表紙", nav: false, html: xhtml("表紙", imageTag(art.cover)) });
+    pages.push({ id: "coverpage", file: "cover.xhtml", title: "表紙", nav: false, html: imagePage("表紙", imageTag(art.cover)) });
   }
 
   pages.push({
@@ -245,18 +270,22 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
   });
 
   art.front.forEach((file, i) => {
-    pages.push({ id: `front${i + 1}`, file: `front${i + 1}.xhtml`, title: book.title, nav: false, html: xhtml(book.title, imageTag(file)) });
+    pages.push({ id: `front${i + 1}`, file: `front${i + 1}.xhtml`, title: book.title, nav: false, html: imagePage(book.title, imageTag(file)) });
   });
 
   book.chapters.forEach((c, i) => {
     const heading = c.heading;
     const head = art.heads[c.key];
-    pages.push({
-      id: `chapter${i + 1}`,
-      file: `chapter${i + 1}.xhtml`,
-      title: heading,
-      nav: true,
-      html: xhtml(heading, `${head ? `${imageTag(head)}\n` : ""}<h1 class="chapter-head">${inline(heading)}</h1>\n${paragraphs(c.body, art.scenes[c.key])}`),
+    const parts = paragraphs(c.body, art.scenes[c.key]);
+    // 見出しは最初の本文と同じページに置く
+    const title = `<h1 class="chapter-head">${inline(heading)}</h1>\n`;
+    if (parts[0] && !parts[0].image) parts[0].html = title + parts[0].html;
+    else parts.unshift({ image: false, html: title });
+    if (head) parts.unshift({ image: true, html: imageTag(head) });
+    // 目次からは、章の最初のページ(章扉があれば章扉)を開く
+    parts.forEach((p, n) => {
+      const id = `chapter${i + 1}${n ? `-${n + 1}` : ""}`;
+      pages.push({ id, file: `${id}.xhtml`, title: heading, nav: n === 0, html: (p.image ? imagePage : xhtml)(heading, p.html) });
     });
   });
 

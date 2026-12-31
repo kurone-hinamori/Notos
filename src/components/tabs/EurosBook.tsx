@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { BookImages, Doc, EurosRef, Settings } from "../../types";
 import { artPlaces } from "../../lib/art";
-import { blockers, candidates, cautions, emptyBookImages, findImage, PURPOSE_LABEL, type Candidate, type EurosLibrary, type Slot } from "../../lib/euros";
+import { blockers, candidates, cautions, emptyBookImages, findImage, isSpread, PURPOSE_LABEL, type Candidate, type EurosLibrary, type Slot } from "../../lib/euros";
 import { eurosImage, eurosLibrary } from "../../lib/storage";
 import { Section } from "../ui";
 
@@ -42,6 +42,16 @@ function EurosThumb(props: { artworkId: string; file: string; lib: EurosLibrary 
     </button>
   );
 }
+
+/** 見開きの画像の印(題名の後に置く。印の途中では折り返さない) */
+const SpreadMark = () => (
+  <>
+    {" "}
+    <span className="badge badge-done" style={{ display: "inline-block" }}>
+      見開き
+    </span>
+  </>
+);
 
 const sameRef = (a: EurosRef | undefined, b: EurosRef) => !!a && a.artworkId === b.artworkId && a.imageId === b.imageId;
 
@@ -190,6 +200,7 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
           {c && (
             <span className="small-text">
               {c.artwork.title || "(題名なし)"} / {c.image.width}×{c.image.height}
+              {isSpread(c.image) && <SpreadMark />}
             </span>
           )}
           {stop.map((p) => (
@@ -312,7 +323,10 @@ export function EurosBook(props: { doc: Doc; settings: Settings; update: (id: st
                 {list.map((c) => (
                   <div key={`${c.artwork.id}-${c.image.id}`} className="stack" style={{ width: 130 }}>
                     <EurosThumb artworkId={c.artwork.id} file={c.image.file} lib={lib} onClick={() => void choose(c)} title="これを選ぶ" needImage />
-                    <span className="small-text">{c.artwork.title || "(題名なし)"}</span>
+                    <span className="small-text">
+                      {c.artwork.title || "(題名なし)"}
+                      {isSpread(c.image) && <SpreadMark />}
+                    </span>
                     <span className="muted small-text">
                       {c.artwork.purpose && PURPOSE_LABEL[c.artwork.purpose]} {c.image.width}×{c.image.height}
                       {c.artwork.notos?.storyId === doc.id ? " / この物語" : ""}

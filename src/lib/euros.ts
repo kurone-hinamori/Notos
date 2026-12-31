@@ -21,6 +21,8 @@ export interface EurosArtImage {
   texts?: { role: "title" | "author" | "other"; text: string }[];
   /** ほかの人から受け取ったもの。いつも使えない */
   imported?: boolean;
+  /** 見開きの口絵(左右に分けない横長の1枚)。ないときは1ページの絵 */
+  spread?: boolean;
 }
 
 export interface EurosArtwork {
@@ -60,6 +62,12 @@ export const SLOT_PURPOSES: Record<Slot, EurosPurpose[]> = {
 
 /** 販売する本に使える画像か */
 export const usable = (image: EurosArtImage) => image.commercial?.ok === true && image.imported !== true;
+
+/** 見開きの画像か */
+export const isSpread = (image: EurosArtImage) => image.spread === true;
+
+/** 見開きの大きさの目安(Euros が描く大きさ) */
+const SPREAD_SIZE = { width: 2400, height: 1920 };
 
 export interface Candidate {
   artwork: EurosArtwork;
@@ -111,6 +119,12 @@ export function cautions(c: Candidate, slot: Slot, title: string, author: string
       if (asked("title") !== squash(title)) out.push(`絵の題名が物語と違います(絵:${asked("title") || "なし"})`);
       if (author.trim() && asked("author") !== squash(author)) out.push(`絵の著者名が違います(絵:${asked("author") || "なし"})`);
     }
+  }
+  if (isSpread(image)) {
+    const size = `${image.width}×${image.height}`;
+    if (image.width <= image.height) out.push(`見開きの絵なのに横長ではありません(${size})`);
+    else if (image.width < SPREAD_SIZE.width || image.height < SPREAD_SIZE.height)
+      out.push(`見開きの絵としては小さめです(${size}。目安は ${SPREAD_SIZE.width}×${SPREAD_SIZE.height})`);
   }
   if (image.nsfw) out.push("NSFW をオンにして描いた画像です");
   return out;
