@@ -18,8 +18,11 @@ export interface Book {
 const NO_ART: BookArt = { front: [], heads: {}, scenes: {} };
 const imageTag = (file: string) => `<div class="illust"><img src="images/${file}.jpg" alt=""/></div>`;
 
+/** XML に書けない文字(制御文字など)。1つでもあると、そのページが開けなくなる */
+const NOT_XML = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu;
+
 const esc = (s: string) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  s.replace(NOT_XML, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** 縦書き用に、2桁の半角数字と「!!」「!?」を縦中横にする。 */
 function inline(text: string): string {
@@ -327,6 +330,8 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
     ),
   });
 
+  // 空の dc:description は EPUB の決まりに反するので、あらすじがなければ書かない
+  const synopsis = esc(book.synopsis).trim();
   const bookId = `urn:uuid:${crypto.randomUUID()}`;
   const manifest = pages
     .map((p) => `<item id="${p.id}" href="${p.file}" media-type="application/xhtml+xml"/>`)
@@ -341,8 +346,7 @@ export async function buildEpub(book: Book, art: BookArt = NO_ART, load?: (file:
     <dc:identifier id="bookid">${bookId}</dc:identifier>
     <dc:title>${esc(book.title)}</dc:title>
     <dc:creator>${esc(author)}</dc:creator>
-    <dc:language>ja</dc:language>
-    <dc:description>${esc(book.synopsis)}</dc:description>
+    <dc:language>ja</dc:language>${synopsis ? `\n    <dc:description>${synopsis}</dc:description>` : ""}
     <meta property="dcterms:modified">${modified}</meta>${art.cover ? `\n    <meta name="cover" content="img-${art.cover}"/>` : ""}
   </metadata>
   <manifest>
